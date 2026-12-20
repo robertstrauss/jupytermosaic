@@ -21,6 +21,7 @@ import {
   sideFrom
 } from './MosaicTree';
 import { PATH_KEY, mosaicOf } from './MosaicNotebook';
+import type { LayoutDestination } from './LayoutModel';
 
 const DROP_TARGET_CLASS = 'jp-mod-dropTarget';
 const JUPYTER_CELL_CLASS = 'jp-Cell';
@@ -112,86 +113,71 @@ export function mosaicDrop(notebook: Notebook, event: Drag.Event): void {
 
   // Once mosaic_layout exists, visual moves are pure layout edits and must never
   // reorder the notebook or patch legacy cell paths.
-  if (
-    mosaic &&
-    mosaic.layoutDocument &&
-    !mosaic.layoutUnsupported &&
-    !mosaic.layoutReadOnly
-  ) {
-    const source = toMove[0];
-    const sourceId = source.model.id;
-    if (sourceId) {
-      let destination:
-        | { kind: 'center'; target: { kind: 'cell'; cellId: string } }
-        | {
-            kind: 'edge';
-            target: { kind: 'cell'; cellId: string };
-            side: DropSide;
-          };
-      if (hit.kind === 'gutter') {
-        const targetIndex =
-          hit.gutter.cellAfter >= 0
-            ? hit.gutter.cellAfter
-            : hit.gutter.cellBefore;
-        const target = notebook.widgets[targetIndex];
-        if (!target) {
-          event.dropAction = 'none';
-          return;
-        }
-        // Land on the edge of the target that faces the seam. When the gutter
-        // sits before a child, that child's leading edge faces it; a trailing
-        // gutter has only the child before it, whose trailing edge faces it.
-        const leadingFace = hit.gutter.cellAfter >= 0;
-        const vertical = hit.gutter.axis === 'col';
-        destination = {
-          kind: 'edge',
-          target: { kind: 'cell', cellId: target.model.id },
-          side: leadingFace
-            ? vertical
-              ? 'top'
-              : 'left'
-            : vertical
-              ? 'bottom'
-              : 'right'
-        };
-      } else {
-        const target = notebook.widgets[hit.index];
-        if (!target) {
-          event.dropAction = 'none';
-          return;
-        }
-        const rect = target.node.getBoundingClientRect();
-        const inCenter =
-          event.clientX > rect.left + rect.width * 0.25 &&
-          event.clientX < rect.right - rect.width * 0.25 &&
-          event.clientY > rect.top + rect.height * 0.25 &&
-          event.clientY < rect.bottom - rect.height * 0.25;
-        destination = inCenter
-          ? {
-              kind: 'center',
-              target: { kind: 'cell', cellId: target.model.id }
-            }
-          : {
-              kind: 'edge',
-              target: { kind: 'cell', cellId: target.model.id },
-              side: hit.side
-            };
-      }
-      const toMoveMultiple = toMove.length > 1;
-      if (toMoveMultiple) {
-        // A multi-cell drag is a notebook-range operation.  Preserve it as an
-        // outer tab containing a vertical split until a later format explicitly
-        // adds stacks; for v1, reject rather than reorder notebook cells.
+  if (mosaic && mosaic.layoutDocument && !mosaic.layoutUnsupported) {
+    // A multi-cell drag is a notebook-range operation.  Preserve it as an
+    // outer tab containing a vertical split until a later format explicitly
+    // adds stacks; for v1, reject rather than reorder notebook cells.
+    if (toMove.length > 1) {
+      event.dropAction = 'none';
+      return;
+    }
+    const sourceId = toMove[0].model.id;
+    let destination: LayoutDestination;
+    if (hit.kind === 'gutter') {
+      const targetIndex =
+        hit.gutter.cellAfter >= 0
+          ? hit.gutter.cellAfter
+          : hit.gutter.cellBefore;
+      const target = notebook.widgets[targetIndex];
+      if (!target) {
         event.dropAction = 'none';
         return;
       }
-      const result = mosaic.applyLayoutIntent({
-        kind: 'move',
-        source: { kind: 'cell', cellId: sourceId },
-        destination
-      });
-      event.dropAction = result.kind === 'changed' ? 'move' : 'none';
+      // Land on the edge of the target that faces the seam. When the gutter
+      // sits before a child, that child's leading edge faces it; a trailing
+      // gutter has only the child before it, whose trailing edge faces it.
+      const leadingFace = hit.gutter.cellAfter >= 0;
+      const vertical = hit.gutter.axis === 'col';
+      destination = {
+        kind: 'edge',
+        target: { kind: 'cell', cellId: target.model.id },
+        side: leadingFace
+          ? vertical
+            ? 'top'
+            : 'left'
+          : vertical
+            ? 'bottom'
+            : 'right'
+      };
+    } else {
+      const target = notebook.widgets[hit.index];
+      if (!target) {
+        event.dropAction = 'none';
+        return;
+      }
+      const rect = target.node.getBoundingClientRect();
+      const inCenter =
+        event.clientX > rect.left + rect.width * 0.25 &&
+        event.clientX < rect.right - rect.width * 0.25 &&
+        event.clientY > rect.top + rect.height * 0.25 &&
+        event.clientY < rect.bottom - rect.height * 0.25;
+      destination = inCenter
+        ? {
+            kind: 'center',
+            target: { kind: 'cell', cellId: target.model.id }
+          }
+        : {
+            kind: 'edge',
+            target: { kind: 'cell', cellId: target.model.id },
+            side: hit.side
+          };
     }
+    const result = mosaic.applyLayoutIntent({
+      kind: 'move',
+      source: { kind: 'cell', cellId: sourceId },
+      destination
+    });
+    event.dropAction = result.kind === 'changed' ? 'move' : 'none';
     return;
   }
 

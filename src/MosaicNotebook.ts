@@ -180,7 +180,6 @@ export class MosaicNotebook implements IGridHost {
   private _disposed = false;
   private _layoutDocument: IMosaicLayoutDocument | null = null;
   private _layoutUnsupported: string | null = null;
-  private _layoutReadOnly = false;
   private _viewState: ILayoutViewState = {
     selectedTabByGroup: new Map()
   };
@@ -197,19 +196,13 @@ export class MosaicNotebook implements IGridHost {
     return this._layoutUnsupported;
   }
 
-  get layoutReadOnly(): boolean {
-    return this._layoutReadOnly;
-  }
-
   /** Apply one pure layout intent as one shared-model transaction. */
   applyLayoutIntent(intent: LayoutIntent): LayoutOperationResult {
-    if (this._layoutUnsupported || this._layoutReadOnly) {
+    if (this._layoutUnsupported) {
       return {
         kind: 'rejected',
         layout: this._layoutDocument ?? { version: 1, root: null },
-        reason:
-          this._layoutUnsupported ??
-          'Collaboration fallback: layout writes are read-only.'
+        reason: this._layoutUnsupported
       };
     }
     if (!this._layoutDocument) {
@@ -653,7 +646,6 @@ export class MosaicNotebook implements IGridHost {
       const validation = validateLayoutDocument(rawLayout);
       if (!validation.ok) {
         this._layoutUnsupported = validation.detail;
-        this._layoutReadOnly = true;
         this.grid.measure();
         const linear = linearSolution(cells.length);
         this._solution = linear;

@@ -1,6 +1,5 @@
 import {
   applyLayoutIntent,
-  createLayoutId,
   findLayoutGroup,
   migrateLegacyLayout,
   normalizeLayoutDocument,
@@ -106,15 +105,11 @@ describe('versioned layout model', () => {
         ]
       }
     };
-    const reordered = applyLayoutIntent(
-      layout,
-      {
-        kind: 'move',
-        source: { kind: 'tab', tabId: 'tab-b' },
-        destination: { kind: 'gap', groupId: 'tabs-a', beforeTabId: 'tab-d' }
-      },
-      { create: prefix => createLayoutId(prefix) }
-    );
+    const reordered = applyLayoutIntent(layout, {
+      kind: 'move',
+      source: { kind: 'tab', tabId: 'tab-b' },
+      destination: { kind: 'gap', groupId: 'tabs-a', beforeTabId: 'tab-d' }
+    });
     expect(reordered.kind).toBe('changed');
   });
 

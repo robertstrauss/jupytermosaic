@@ -60,7 +60,11 @@ export interface IGridHost {
   setTabSelection?(path: string[], index: number): void;
   isMaximized?(): boolean;
   restoreLayout?(): void;
-  resizeSplit?(splitId: string, adjacentRefs: [number, number], fraction: number): void;
+  resizeSplit?(
+    splitId: string,
+    adjacentRefs: [number, number],
+    fraction: number
+  ): void;
 }
 
 /** A clip rectangle in root-managed-group coordinates. */
@@ -1144,7 +1148,8 @@ export class MosaicGrid {
         const box = this._boxes.get(groupKey(gutter.path));
         const extent = box ? (vertical ? box.h : box.w) : 1;
         const move = (moveEvent: PointerEvent) => {
-          const delta = (vertical ? moveEvent.clientY : moveEvent.clientX) - start;
+          const delta =
+            (vertical ? moveEvent.clientY : moveEvent.clientX) - start;
           const fraction = Math.max(
             0.05,
             Math.min(0.95, 0.5 + delta / Math.max(1, extent))
@@ -1158,9 +1163,11 @@ export class MosaicGrid {
         const up = () => {
           window.removeEventListener('pointermove', move);
           window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', up);
         };
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
       };
     }
 

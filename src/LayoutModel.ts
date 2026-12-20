@@ -57,7 +57,7 @@ export interface IMosaicLayoutDocument {
 
 export interface ILayoutViewState {
   selectedTabByGroup: Map<string, string>;
-  projection?: { kind: 'maximize' | 'linear'; cellId: string };
+  projection?: { kind: 'maximize'; cellId: string };
 }
 
 export type LayoutValidation =
@@ -106,7 +106,6 @@ export type LayoutOperationResult =
   | {
       kind: 'changed';
       layout: IMosaicLayoutDocument;
-      reveal: LayoutSource;
       /** Tab the view should show, when the move created one (e.g. a centre drop). */
       select?: { groupId: string; tabId: string };
     }
@@ -310,27 +309,29 @@ export function findLayoutGroup(
   return null;
 }
 
-function pruneNode(node: LayoutNode): LayoutNode | null {
+/**
+ * Rebuild a split or tabs node from the children `keep` returns, dropping the
+ * ones it rejects. A container left empty becomes null, and a tabs group whose
+ * default tab was dropped falls back to its first tab. Leaves are returned as-is.
+ */
+function keepChildren(
+  node: LayoutNode,
+  keep: (child: LayoutNode) => LayoutNode | null
+): LayoutNode | null {
   if (node.kind === 'split') {
     const children: ILayoutSplitChild[] = [];
     for (const child of node.children) {
-      const kept = pruneNode(child.node);
+      const kept = keep(child.node);
       if (kept) {
-        children.push({ weight: child.weight, node: kept });
+        children.push({ ...child, node: kept });
       }
     }
-    if (children.length === 0) {
-      return null;
-    }
-    if (children.length === 1) {
-      return children[0].node;
-    }
-    return { ...node, children };
+    return children.length > 0 ? { ...node, children } : null;
   }
   if (node.kind === 'tabs') {
     const tabs: ILayoutTab[] = [];
     for (const tab of node.tabs) {
-      const kept = pruneNode(tab.content);
+      const kept = keep(tab.content);
       if (kept) {
         tabs.push({ ...tab, content: kept });
       }
@@ -346,10 +347,51 @@ function pruneNode(node: LayoutNode): LayoutNode | null {
   return node;
 }
 
+/**
+ * Drop the cells `keepCell` rejects and tidy what they leave behind; a split
+ * left with a single child collapses into that child.
+ */
+function pruneNode(
+  node: LayoutNode,
+  keepCell: (cellId: string) => boolean = () => true
+): LayoutNode | null {
+  if (node.kind === 'cell') {
+    return keepCell(node.cellId) ? node : null;
+  }
+  const kept = keepChildren(node, child => pruneNode(child, keepCell));
+  if (kept?.kind === 'split' && kept.children.length === 1) {
+    return kept.children[0].node;
+  }
+  return kept;
+}
+
+/** Apply `visit` to the child nodes of a split or tabs group; other nodes are returned as-is. */
+function mapChildNodes(
+  node: LayoutNode,
+  visit: (child: LayoutNode) => LayoutNode
+): LayoutNode {
+  if (node.kind === 'split') {
+    return {
+      ...node,
+      children: node.children.map(child => ({
+        ...child,
+        node: visit(child.node)
+      }))
+    };
+  }
+  if (node.kind === 'tabs') {
+    return {
+      ...node,
+      tabs: node.tabs.map(tab => ({ ...tab, content: visit(tab.content) }))
+    };
+  }
+  return node;
+}
+
 export function normalizeLayoutDocument(
   document: IMosaicLayoutDocument
 ): IMosaicLayoutDocument {
-  const root = document.root ? pruneNode(clone(document.root)) : null;
+  const root = document.root ? pruneNode(document.root) : null;
   return { version: 1, root };
 }
 
@@ -359,51 +401,16 @@ export function reconcileLayout(
 ): IMosaicLayoutDocument {
   const live = new Set(liveCellIds);
   const seen = new Set<string>();
-
-  const kept = (node: LayoutNode): LayoutNode | null => {
-    if (node.kind === 'cell') {
-      if (!live.has(node.cellId) || seen.has(node.cellId)) {
-        return null;
-      }
-      seen.add(node.cellId);
-      return node;
-    }
-    if (node.kind === 'split') {
-      const children: ILayoutSplitChild[] = [];
-      for (const child of node.children) {
-        const nodeKept = kept(child.node);
-        if (nodeKept) {
-          children.push({ ...child, node: nodeKept });
+  // Keep each live cell once, in document order; drop duplicates and dead cells.
+  let root = document.root
+    ? pruneNode(document.root, cellId => {
+        if (!live.has(cellId) || seen.has(cellId)) {
+          return false;
         }
-      }
-      if (children.length === 0) {
-        return null;
-      }
-      if (children.length === 1) {
-        return children[0].node;
-      }
-      return { ...node, children };
-    }
-    const tabs: ILayoutTab[] = [];
-    for (const tab of node.tabs) {
-      const content = kept(tab.content);
-      if (content) {
-        tabs.push({ ...tab, content });
-      }
-    }
-    if (tabs.length === 0) {
-      return null;
-    }
-    return {
-      ...node,
-      defaultTabId: tabs.some(tab => tab.id === node.defaultTabId)
-        ? node.defaultTabId
-        : tabs[0].id,
-      tabs
-    };
-  };
-
-  let root = document.root ? kept(clone(document.root)) : null;
+        seen.add(cellId);
+        return true;
+      })
+    : null;
   const missing = liveCellIds.filter(cellId => !seen.has(cellId));
   if (missing.length > 0) {
     const missingNodes: LayoutNode[] = missing.map(cellId => ({
@@ -605,49 +612,16 @@ function detachSource(
       content = node;
       return null;
     }
-    if (node.kind === 'split') {
-      const children: ILayoutSplitChild[] = [];
-      for (const child of node.children) {
-        const kept = remove(child.node);
-        if (kept) {
-          children.push({ ...child, node: kept });
-        }
-      }
-      if (children.length === 0) {
-        return null;
-      }
-      return { ...node, children };
-    }
-    if (node.kind === 'tabs') {
-      const tabs: ILayoutTab[] = [];
-      for (const tab of node.tabs) {
-        const kept = remove(tab.content);
-        if (kept) {
-          tabs.push({ ...tab, content: kept });
-        }
-      }
-      if (tabs.length === 0) {
-        return null;
-      }
-      return {
-        ...node,
-        tabs,
-        defaultTabId: tabs.some(tab => tab.id === node.defaultTabId)
-          ? node.defaultTabId
-          : tabs[0].id
-      };
-    }
-    return node;
+    return keepChildren(node, remove);
   };
 
-  const rootAfter = remove(clone(root));
+  const rootAfter = remove(root);
   return content ? { root: rootAfter, content, tabId } : null;
 }
 
 export function applyLayoutIntent(
   layout: IMosaicLayoutDocument,
-  intent: LayoutIntent,
-  freshIds: { create: (prefix?: string) => string } = { create: createLayoutId }
+  intent: LayoutIntent
 ): LayoutOperationResult {
   if (intent.kind === 'resize') {
     if (!layout.root) {
@@ -680,8 +654,7 @@ export function applyLayoutIntent(
     }
     return {
       kind: 'changed',
-      layout: resized,
-      reveal: { kind: 'group', groupId: split.id }
+      layout: resized
     };
   }
 
@@ -723,7 +696,7 @@ export function applyLayoutIntent(
         changed = true;
         const tabs = [...node.tabs];
         const tab: ILayoutTab = {
-          id: sourceTabId ?? freshIds.create('tab'),
+          id: sourceTabId ?? createLayoutId('tab'),
           content: sourceContent
         };
         const index = destination.beforeTabId
@@ -734,22 +707,7 @@ export function applyLayoutIntent(
         tabs.splice(index >= 0 ? index : tabs.length, 0, tab);
         return { ...node, tabs };
       }
-      if (node.kind === 'split') {
-        return {
-          ...node,
-          children: node.children.map(child => ({
-            ...child,
-            node: insert(child.node)
-          }))
-        };
-      }
-      if (node.kind === 'tabs') {
-        return {
-          ...node,
-          tabs: node.tabs.map(tab => ({ ...tab, content: insert(tab.content) }))
-        };
-      }
-      return node;
+      return mapChildNodes(node, insert);
     };
     working = insert(working);
     if (!changed) {
@@ -772,30 +730,12 @@ export function applyLayoutIntent(
           : (node.kind === 'split' || node.kind === 'tabs') &&
             node.id === targetId;
       if (!matches) {
-        if (node.kind === 'split') {
-          return {
-            ...node,
-            children: node.children.map(child => ({
-              ...child,
-              node: insert(child.node)
-            }))
-          };
-        }
-        if (node.kind === 'tabs') {
-          return {
-            ...node,
-            tabs: node.tabs.map(tab => ({
-              ...tab,
-              content: insert(tab.content)
-            }))
-          };
-        }
-        return node;
+        return mapChildNodes(node, insert);
       }
       changed = true;
       if (destination.kind === 'center') {
         if (node.kind === 'tabs') {
-          const tabId = sourceTabId ?? freshIds.create('tab');
+          const tabId = sourceTabId ?? createLayoutId('tab');
           select = { groupId: node.id, tabId };
           return {
             ...node,
@@ -804,9 +744,9 @@ export function applyLayoutIntent(
         }
         // Wrapping a plain cell or group: the target keeps its tab, and the
         // incoming content opens as the selected second tab.
-        const groupId = freshIds.create('tabs');
-        const existingTab = freshIds.create('tab');
-        const tabId = sourceTabId ?? freshIds.create('tab');
+        const groupId = createLayoutId('tabs');
+        const existingTab = createLayoutId('tab');
+        const tabId = sourceTabId ?? createLayoutId('tab');
         select = { groupId, tabId };
         return {
           kind: 'tabs',
@@ -832,7 +772,7 @@ export function applyLayoutIntent(
           : sourceContent;
       return {
         kind: 'split',
-        id: freshIds.create('split'),
+        id: createLayoutId('split'),
         axis,
         children: [
           { weight: 1, node: first },
@@ -851,9 +791,5 @@ export function applyLayoutIntent(
   if (!validation.ok) {
     return { kind: 'rejected', layout, reason: validation.detail };
   }
-  const reveal: LayoutSource =
-    intent.source.kind === 'cell'
-      ? { kind: 'cell', cellId: intent.source.cellId }
-      : intent.source;
-  return { kind: 'changed', layout: normalized, reveal, select };
+  return { kind: 'changed', layout: normalized, select };
 }
