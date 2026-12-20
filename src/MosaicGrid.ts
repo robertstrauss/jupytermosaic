@@ -56,6 +56,11 @@ export interface IGridHost {
   runGroup(node: IGroupNode): void;
   /** Persist a group state change (this *does* dirty the notebook). */
   saveGroupState(node: IGroupNode, state: Record<string, unknown>): void;
+  /** Record a local tab selection without changing shared layout metadata. */
+  setTabSelection?(path: string[], index: number): void;
+  isMaximized?(): boolean;
+  restoreLayout?(): void;
+  resizeSplit?(splitId: string, adjacentRefs: [number, number], fraction: number): void;
 }
 
 /** A clip rectangle in root-managed-group coordinates. */
@@ -487,6 +492,26 @@ export class MosaicGrid {
     // -- phase 4: chrome ---------------------------------------------------
     this._updateGutters(solution);
     this._updateChrome(solution);
+    this._updateProjectionControl();
+  }
+
+  private _projectionControl: HTMLElement | null = null;
+
+  private _updateProjectionControl(): void {
+    if (this.host.isMaximized?.()) {
+      if (!this._projectionControl) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'mosaic-restore-layout';
+        button.textContent = 'Restore Layout';
+        button.onclick = () => this.host.restoreLayout?.();
+        this._overlay.appendChild(button);
+        this._projectionControl = button;
+      }
+      this._projectionControl.style.display = '';
+    } else if (this._projectionControl) {
+      this._projectionControl.style.display = 'none';
+    }
   }
 
   /**
@@ -755,7 +780,12 @@ export class MosaicGrid {
 
   setActiveTab(path: string[], index: number): void {
     this._tabState.set(groupKey(path), index);
+    this.host.setTabSelection?.(path, index);
     this.host.requestUpdate();
+  }
+
+  setInitialTab(path: string[], index: number): void {
+    this._tabState.set(groupKey(path), index);
   }
 
   /**
@@ -1064,10 +1094,74 @@ export class MosaicGrid {
       }
       const r = this.gutterRect(gutter);
       el.dataset.mosaicAxis = gutter.axis;
+      el.setAttribute('role', 'separator');
+      el.tabIndex = 0;
+      el.setAttribute(
+        'aria-orientation',
+        gutter.axis === 'col' ? 'horizontal' : 'vertical'
+      );
+      el.onkeydown = (key: KeyboardEvent) => {
+        if (
+          gutter.path[0] !== 'layout' ||
+          gutter.path.length < 2 ||
+          gutter.index <= 0
+        ) {
+          return;
+        }
+        const decrease =
+          (gutter.axis === 'col' && key.key === 'ArrowUp') ||
+          (gutter.axis === 'row' && key.key === 'ArrowLeft');
+        const increase =
+          (gutter.axis === 'col' && key.key === 'ArrowDown') ||
+          (gutter.axis === 'row' && key.key === 'ArrowRight');
+        if (!decrease && !increase) {
+          return;
+        }
+        key.preventDefault();
+        this.host.resizeSplit?.(
+          gutter.path[gutter.path.length - 1],
+          [gutter.index - 1, gutter.index],
+          decrease ? 0.45 : 0.55
+        );
+      };
       el.classList.toggle('mosaic-gutter-seam', gutter.between);
       el.style.transform = `translate(${r.x0}px, ${r.y0}px)`;
       el.style.width = `${Math.max(0, r.x1 - r.x0)}px`;
       el.style.height = `${Math.max(0, r.y1 - r.y0)}px`;
+      el.onpointerdown = (down: PointerEvent) => {
+        if (
+          gutter.path[0] !== 'layout' ||
+          gutter.path.length < 2 ||
+          gutter.index <= 0
+        ) {
+          return;
+        }
+        down.preventDefault();
+        down.stopPropagation();
+        const splitId = gutter.path[gutter.path.length - 1];
+        const vertical = gutter.axis === 'col';
+        const start = vertical ? down.clientY : down.clientX;
+        const box = this._boxes.get(groupKey(gutter.path));
+        const extent = box ? (vertical ? box.h : box.w) : 1;
+        const move = (moveEvent: PointerEvent) => {
+          const delta = (vertical ? moveEvent.clientY : moveEvent.clientX) - start;
+          const fraction = Math.max(
+            0.05,
+            Math.min(0.95, 0.5 + delta / Math.max(1, extent))
+          );
+          this.host.resizeSplit?.(
+            splitId,
+            [gutter.index - 1, gutter.index],
+            fraction
+          );
+        };
+        const up = () => {
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+      };
     }
 
     for (const [key, el] of [...this._gutterNodes]) {
@@ -1232,14 +1326,41 @@ export class MosaicGrid {
     }
     bar.style.display = '';
     const active = this._activeTab(node);
+    bar.setAttribute('role', 'tablist');
+    bar.setAttribute('aria-label', 'Cell tabs');
     const tabs = node.children.map((child, i) => {
       const tab = document.createElement('div');
       tab.className = 'mosaic-tab' + (i === active ? ' mosaic-tab-active' : '');
+      tab.setAttribute('role', 'tab');
+      tab.tabIndex = i === active ? 0 : -1;
+      tab.setAttribute('aria-selected', i === active ? 'true' : 'false');
       tab.textContent =
         child.kind === 'cell'
           ? `Cell ${child.index + 1}`
           : `${child.children.length} items`;
       tab.onclick = () => this.setActiveTab(node.path, i);
+      tab.onkeydown = (event: KeyboardEvent) => {
+        let next = i;
+        if (event.key === 'ArrowLeft') {
+          next = (i - 1 + tabs.length) % tabs.length;
+        } else if (event.key === 'ArrowRight') {
+          next = (i + 1) % tabs.length;
+        } else if (event.key === 'Home') {
+          next = 0;
+        } else if (event.key === 'End') {
+          next = tabs.length - 1;
+        } else if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          this.setActiveTab(node.path, i);
+          return;
+        } else {
+          return;
+        }
+        event.preventDefault();
+        this.setActiveTab(node.path, next);
+        const nextTab = bar.querySelectorAll<HTMLElement>('[role="tab"]')[next];
+        nextTab?.focus();
+      };
       return tab;
     });
     bar.replaceChildren(...tabs);

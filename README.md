@@ -101,6 +101,27 @@ When a column is inside a row, the column is executed entirely before continuing
 
 This execution order is also how the cells are linearized when the notebook is opened without the Jupyter Mosaic extension.
 
+### Proposed: tabs and docking
+
+The versioned `mosaic_layout` notebook metadata is now the visual source of
+truth for supported layouts. Tab groups, center and edge docking, nested
+tab/split moves, split weights, local tab selection, maximize/restore, and
+metadata reconciliation separate the visual arrangement from notebook execution
+order. Dragging a visual tile never calls `Notebook.moveCell`.
+
+- Drag a cell to a tab group's center to add/reorder it.
+- Drag to a group edge to create a left/right or top/bottom split.
+- Use Left/Right, Home/End, Enter/Space on tab strips.
+- Use the **Maximize Cell** and **Restore Layout** commands for transient
+  panel-local inspection.
+- Use the Resize separator with pointer or arrow keys.
+
+Standard Jupyter still ignores `mosaic_layout` and shows the notebook linearly.
+Older Mosaic versions should retain the legacy `mosaic` metadata fallback.
+Unsupported or malformed `mosaic_layout` metadata is preserved and rendered
+linearly; docking is disabled until it is explicitly reset. Real-time
+concurrent structural writes are not enabled by this first implementation.
+
 # New Features - v2.0
 
 - Side-by-side output

@@ -24,6 +24,7 @@ import {
   IGroupNode,
   IGroupState,
   ISolution,
+  MosaicNode,
   Direction,
   buildTree,
   cellPaths,
@@ -38,6 +39,20 @@ import {
 } from './MosaicTree';
 import { installMosaicDrag } from './mosaicdrag';
 import { TRANSPOSE_KEY, applyTranspose } from './transpose';
+import {
+  IMosaicLayoutDocument,
+  ILayoutViewState,
+  LayoutNode,
+  LayoutIntent,
+  LayoutOperationResult,
+  MOSAIC_LAYOUT_KEY,
+  applyLayoutIntent,
+  collectLayoutCellIds,
+  findLayoutGroup,
+  migrateLegacyLayout,
+  reconcileLayout,
+  validateLayoutDocument
+} from './LayoutModel';
 
 export type { Direction };
 
@@ -76,6 +91,62 @@ export function mosaicOf(notebook: Notebook): MosaicNotebook | null {
   return ((notebook as any)._mosaic as MosaicNotebook) ?? null;
 }
 
+/** Convert the v1 tree to the existing renderer's in-memory legacy tree. */
+function layoutToLegacyRoot(
+  root: LayoutNode | null,
+  indexById: ReadonlyMap<string, number>,
+  _activeTabs: ReadonlyMap<string, string>
+): IGroupNode {
+  const toNode = (node: LayoutNode): MosaicNode => {
+    if (node.kind === 'cell') {
+      return {
+        kind: 'cell',
+        index: indexById.get(node.cellId) ?? -1,
+        weight: 1
+      };
+    }
+    if (node.kind === 'split') {
+      return {
+        kind: 'group',
+        id: node.id,
+        path: ['layout', node.id],
+        axis: node.axis === 'horizontal' ? 'row' : 'col',
+        weight: 1,
+        mode: 'flow',
+        size: 0,
+        children: node.children
+          .filter(child => indexById.size === 0 || collectLayoutCellIds(child.node).every(id => indexById.has(id)))
+          .map(child => ({
+            ...toNode(child.node),
+            weight: child.weight
+          }))
+      };
+    }
+    return {
+      kind: 'group',
+      id: node.id,
+      path: ['layout', node.id],
+      axis: 'col',
+      weight: 1,
+      mode: 'tabs',
+      size: 0,
+      children: node.tabs.map(tab => toNode(tab.content))
+    };
+  };
+
+  const content = root ? toNode(root) : null;
+  return {
+    kind: 'group',
+    id: '',
+    path: [],
+    axis: 'col',
+    weight: 1,
+    mode: 'flow',
+    size: 0,
+    children: content ? [content] : []
+  };
+}
+
 export class MosaicNotebook implements IGridHost {
   constructor(protected notebook: Notebook) {
     const anyNb = notebook as any;
@@ -104,9 +175,118 @@ export class MosaicNotebook implements IGridHost {
   private _solution: ISolution | null = null;
   private _watched = new WeakSet<ICellModel>();
   private _disposed = false;
+  private _layoutDocument: IMosaicLayoutDocument | null = null;
+  private _layoutUnsupported: string | null = null;
+  private _layoutReadOnly = false;
+  private _viewState: ILayoutViewState = {
+    selectedTabByGroup: new Map()
+  };
 
   get solution(): ISolution | null {
     return this._solution;
+  }
+
+  get layoutDocument(): IMosaicLayoutDocument | null {
+    return this._layoutDocument;
+  }
+
+  get layoutUnsupported(): string | null {
+    return this._layoutUnsupported;
+  }
+
+  get layoutReadOnly(): boolean {
+    return this._layoutReadOnly;
+  }
+
+  /** Apply one pure layout intent as one shared-model transaction. */
+  applyLayoutIntent(intent: LayoutIntent): LayoutOperationResult {
+    if (this._layoutUnsupported || this._layoutReadOnly) {
+      return {
+        kind: 'rejected',
+        layout: this._layoutDocument ?? { version: 1, root: null },
+        reason: this._layoutUnsupported ?? 'Collaboration fallback: layout writes are read-only.'
+      };
+    }
+    if (!this._layoutDocument) {
+      return {
+        kind: 'rejected',
+        layout: { version: 1, root: null },
+        reason: 'Layout is not initialized.'
+      };
+    }
+    const sharedLayout = this.notebook.model?.getMetadata(MOSAIC_LAYOUT_KEY);
+    if (sharedLayout !== undefined) {
+      try {
+        if (
+          JSON.stringify(sharedLayout) !==
+          JSON.stringify(this._layoutDocument)
+        ) {
+          return {
+            kind: 'rejected',
+            layout: this._layoutDocument,
+            reason: 'Layout changed in another panel; stale preview cancelled.'
+          };
+        }
+      } catch {
+        return {
+          kind: 'rejected',
+          layout: this._layoutDocument,
+          reason: 'Could not verify the shared layout snapshot.'
+        };
+      }
+    }
+    const live = this.notebook.model
+      ? Array.from({ length: this.notebook.model.cells.length }, (_, i) =>
+          this.notebook.model!.cells.get(i).id
+        )
+      : [];
+    const base = reconcileLayout(this._layoutDocument, live);
+    const result = applyLayoutIntent(base, intent);
+    if (result.kind !== 'changed' || !this.notebook.model) {
+      return result;
+    }
+
+    this.notebook.model.sharedModel.transact(() => {
+      this.notebook.model!.setMetadata(MOSAIC_LAYOUT_KEY, result.layout);
+    });
+    this._layoutDocument = result.layout;
+    this.requestUpdate();
+    return result;
+  }
+
+  maximizeCell(cellId: string): boolean {
+    if (!this.cellCount()) {
+      return false;
+    }
+    const index = Array.from({ length: this.cellCount() }, (_, i) => i).find(
+      i => this.notebook.widgets[i].model.id === cellId
+    );
+    if (index === undefined) {
+      return false;
+    }
+    this._viewState.projection = { kind: 'maximize', cellId };
+    this.requestUpdate();
+    return true;
+  }
+
+  restoreLayout(): void {
+    if (this._viewState.projection?.kind === 'maximize') {
+      delete this._viewState.projection;
+      this.requestUpdate();
+    }
+  }
+
+  isMaximized(): boolean {
+    return this._viewState.projection?.kind === 'maximize';
+  }
+
+  resizeSplit(splitId: string, adjacentRefs: [number, number], fraction: number): void {
+    this.applyLayoutIntent({
+      kind: 'resize',
+      splitId,
+      adjacentRefs,
+      fraction
+    });
   }
 
   // -- IGridHost ------------------------------------------------------------
@@ -157,6 +337,21 @@ export class MosaicNotebook implements IGridHost {
 
   saveGroupState(node: IGroupNode, state: Record<string, unknown>): void {
     this.setGroupState(node.path, state as IGroupState);
+  }
+
+  setTabSelection(path: string[], index: number): void {
+    const groupId = path[path.length - 1];
+    if (!this._layoutDocument?.root) {
+      return;
+    }
+    const group = findLayoutGroup(this._layoutDocument.root, groupId);
+    if (group?.kind !== 'tabs') {
+      return;
+    }
+    const tab = group.tabs[index];
+    if (tab) {
+      this._viewState.selectedTabByGroup.set(groupId, tab.id);
+    }
   }
 
   // -- navigation -----------------------------------------------------------
@@ -430,6 +625,42 @@ export class MosaicNotebook implements IGridHost {
     this._inferMissingPaths();
 
     const cells = this.notebook.widgets;
+    const indexById = new Map<string, number>();
+    for (let i = 0; i < cells.length; i++) {
+      indexById.set(cells[i].model.id, i);
+    }
+
+    // Prefer and validate the versioned visual document.  Unsupported or
+    // malformed metadata is preserved and renders linearly rather than being
+    // silently overwritten.
+    const rawLayout = model.getMetadata(MOSAIC_LAYOUT_KEY);
+    if (rawLayout !== undefined) {
+      const validation = validateLayoutDocument(rawLayout);
+      if (!validation.ok) {
+        this._layoutUnsupported = validation.detail;
+        this._layoutReadOnly = true;
+        this.grid.measure();
+        const linear = linearSolution(cells.length);
+        this._solution = linear;
+        this.grid.update(linear);
+        this.notebook.update();
+        return;
+      }
+      this._layoutUnsupported = null;
+      this._layoutDocument = reconcileLayout(
+        validation.document,
+        Array.from(indexById.keys())
+      );
+    } else if (!this._layoutDocument) {
+      // Legacy migration is read-only until the first accepted structural edit.
+      this._layoutDocument = migrateLegacyLayout(
+        Array.from(indexById.keys()),
+        cells.map(c => this.pathOf(c.model)),
+        cells.map((_, i) =>
+          Number(cells[i]?.model.getMetadata(WEIGHT_KEY)) || 1
+        )
+      );
+    }
 
     // Windowing rebuilds a cell's contents whenever it comes back into view,
     // so the button and the transposed state are reapplied every pass rather
@@ -445,12 +676,51 @@ export class MosaicNotebook implements IGridHost {
     // Repair the layout before drawing it. Redundant groups come from ordinary
     // editing as well as from metadata that has drifted, and left alone they
     // show up as tiles wrapped around a plain run of cells.
-    let root = buildTree(
-      cells.map(c => this.pathOf(c.model)),
-      weight,
-      state
-    );
-    collapse(root);
+    let root: IGroupNode;
+    if (rawLayout !== undefined) {
+      let renderLayout = this._layoutDocument;
+      if (this._viewState.projection?.kind === 'maximize') {
+        const cellId = this._viewState.projection.cellId;
+        if (indexById.has(cellId)) {
+          renderLayout = {
+            version: 1,
+            root: { kind: 'cell', cellId }
+          };
+        }
+      }
+      root = layoutToLegacyRoot(
+        renderLayout?.root ?? null,
+        indexById,
+        new Map(
+          Array.from(this._viewState.selectedTabByGroup.entries())
+        )
+      );
+    } else {
+      root = buildTree(
+        cells.map(c => this.pathOf(c.model)),
+        weight,
+        state
+      );
+      collapse(root);
+    }
+    if (rawLayout !== undefined && this._layoutDocument?.root) {
+      const seedTabs = (node: LayoutNode): void => {
+        if (node.kind === 'tabs') {
+          const selected =
+            this._viewState.selectedTabByGroup.get(node.id) ?? node.defaultTabId;
+          const index = node.tabs.findIndex(tab => tab.id === selected);
+          this.grid.setInitialTab(['layout', node.id], index >= 0 ? index : 0);
+          for (const tab of node.tabs) {
+            seedTabs(tab.content);
+          }
+        } else if (node.kind === 'split') {
+          for (const child of node.children) {
+            seedTabs(child.node);
+          }
+        }
+      };
+      seedTabs(this._layoutDocument.root);
+    }
 
     // The repair only reaches metadata on load or after a layout change the
     // user asked for. Persisting it after a deletion would rewrite the
@@ -459,7 +729,7 @@ export class MosaicNotebook implements IGridHost {
     // back flattened. Collapsing in memory keeps the display right meanwhile.
     const persist = this._repairPending;
     this._repairPending = false;
-    if (persist && this._writeBackPaths(cellPaths(root))) {
+    if (rawLayout === undefined && persist && this._writeBackPaths(cellPaths(root))) {
       // Paths moved, so group state now hangs off different keys: rebuild from
       // the repaired metadata rather than patching the tree's own paths.
       root = buildTree(

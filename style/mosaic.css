@@ -315,6 +315,21 @@ svg[data-icon='mosaic:add-right'] {
   border-radius: 6px 6px 0 0;
 }
 
+.mosaic-restore-layout {
+  position: sticky;
+  z-index: 20;
+  top: 8px;
+  left: 8px;
+  margin: 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--jp-border-color1);
+  border-radius: 4px;
+  background: var(--jp-layout-color1);
+  color: var(--jp-ui-font-color1);
+  font-family: var(--jp-ui-font-family);
+  cursor: pointer;
+}
+
 .mosaic-tab {
   padding: 2px 8px;
   font-size: var(--jp-ui-font-size0);
