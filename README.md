@@ -160,6 +160,28 @@ cd jupytermosaic
 pip install -e .
 ```
 
+## Launch a local server to test Jupyter Mosaic manually
+
+From the repository root, create and activate a virtual environment, install
+JupyterLab, then install the JavaScript dependencies and editable Python package:
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install 'jupyterlab>=4.0,<5'
+jlpm install
+python -m pip install -e .
+jupyter labextension list
+jupyter lab --no-browser
+```
+
+The extension should appear in the list as `mosaic` (the Python distribution is
+named `jupyter-mosaic`). Open the local URL printed by JupyterLab in your browser
+and create or open a notebook to try the Mosaic interface. Keep the virtual
+environment activated whenever you start JupyterLab. To rebuild the extension
+automatically while making source changes, run `jlpm watch` from the repository
+root in a second terminal.
+
 <!--
 The equivalent without git:
 
