@@ -45,6 +45,14 @@ cd ./ui-tests
 jlpm playwright test
 ```
 
+To run the docking test against an already-running JupyterLite site with Mosaic
+installed, set its Lab URL:
+
+```sh
+cd ui-tests
+MOSAIC_TEST_URL=http://127.0.0.1:8765/lab/ ./node_modules/.bin/playwright test tests/docking.spec.ts
+```
+
 Test results will be shown in the terminal. In case of any test failures, the test report
 will be opened in your browser at the end of the tests execution; see
 [Playwright documentation](https://playwright.dev/docs/test-reporters#html-reporter)

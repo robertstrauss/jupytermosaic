@@ -96,7 +96,7 @@ function layoutToLegacyRoot(
   root: LayoutNode | null,
   indexById: ReadonlyMap<string, number>
 ): IGroupNode {
-  const toNode = (node: LayoutNode): MosaicNode => {
+  const toNode = (node: LayoutNode, parentPath: string[]): MosaicNode => {
     if (node.kind === 'cell') {
       return {
         kind: 'cell',
@@ -105,10 +105,11 @@ function layoutToLegacyRoot(
       };
     }
     if (node.kind === 'split') {
+      const path = [...parentPath, node.id];
       return {
         kind: 'group',
         id: node.id,
-        path: ['layout', node.id],
+        path,
         axis: node.axis === 'horizontal' ? 'row' : 'col',
         weight: 1,
         mode: 'flow',
@@ -120,24 +121,25 @@ function layoutToLegacyRoot(
               collectLayoutCellIds(child.node).every(id => indexById.has(id))
           )
           .map(child => ({
-            ...toNode(child.node),
+            ...toNode(child.node, path),
             weight: child.weight
           }))
       };
     }
+    const path = [...parentPath, node.id];
     return {
       kind: 'group',
       id: node.id,
-      path: ['layout', node.id],
+      path,
       axis: 'col',
       weight: 1,
       mode: 'tabs',
       size: 0,
-      children: node.tabs.map(tab => toNode(tab.content))
+      children: node.tabs.map(tab => toNode(tab.content, path))
     };
   };
 
-  const content = root ? toNode(root) : null;
+  const content = root ? toNode(root, ['layout']) : null;
   return {
     kind: 'group',
     id: '',
@@ -305,6 +307,18 @@ export class MosaicNotebook implements IGridHost {
 
   cellCount(): number {
     return this.notebook.widgets.length;
+  }
+
+  cellTabLabel(index: number): string {
+    const cell = this.notebook.widgets[index];
+    if (cell instanceof CodeCell) {
+      const prompt =
+        cell.model.executionState === 'running'
+          ? '*'
+          : (cell.model.executionCount ?? ' ');
+      return `[${prompt}]`;
+    }
+    return cell instanceof MarkdownCell ? 'Markdown' : 'Raw';
   }
 
   estimateHeight(index: number): number {
@@ -708,23 +722,27 @@ export class MosaicNotebook implements IGridHost {
       collapse(root);
     }
     if (rawLayout !== undefined && this._layoutDocument?.root) {
-      const seedTabs = (node: LayoutNode): void => {
+      const seedTabs = (node: LayoutNode, parentPath: string[]): void => {
+        if (node.kind === 'cell') {
+          return;
+        }
+        const path = [...parentPath, node.id];
         if (node.kind === 'tabs') {
           const selected =
             this._viewState.selectedTabByGroup.get(node.id) ??
             node.defaultTabId;
           const index = node.tabs.findIndex(tab => tab.id === selected);
-          this.grid.setInitialTab(['layout', node.id], index >= 0 ? index : 0);
+          this.grid.setInitialTab(path, index >= 0 ? index : 0);
           for (const tab of node.tabs) {
-            seedTabs(tab.content);
+            seedTabs(tab.content, path);
           }
         } else if (node.kind === 'split') {
           for (const child of node.children) {
-            seedTabs(child.node);
+            seedTabs(child.node, path);
           }
         }
       };
-      seedTabs(this._layoutDocument.root);
+      seedTabs(this._layoutDocument.root, ['layout']);
     }
 
     // The repair only reaches metadata on load or after a layout change the
@@ -756,6 +774,9 @@ export class MosaicNotebook implements IGridHost {
     // pass that measured afterwards would lay the notebook out from whatever
     // the cells were before this one changed them.
     this.grid.measure();
+    if (rawLayout !== undefined) {
+      this.grid.sizeAutomaticTabs(root);
+    }
     const solution = solve(root, index => this.grid.cellHeight(index));
     this._solution =
       mosaicOptions.collapseWhenNarrow && this.grid.overflowsWidth(solution)
@@ -976,6 +997,13 @@ export class MosaicNotebook implements IGridHost {
     }
     this._watched.add(cell);
     cell.metadataChanged.connect(this._onCellMetadataChanged, this);
+    cell.stateChanged.connect(this._onCellStateChanged, this);
+  }
+
+  private _onCellStateChanged(_: unknown, args: { name: string }): void {
+    if (args.name === 'executionCount' || args.name === 'executionState') {
+      this.requestUpdate();
+    }
   }
 
   private _onCellMetadataChanged(_: unknown, args: { key: string }): void {

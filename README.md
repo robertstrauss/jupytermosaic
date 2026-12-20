@@ -111,6 +111,8 @@ order. Dragging a visual tile never calls `Notebook.moveCell`.
 
 - Drag a cell to a tab group's center to add/reorder it.
 - Drag to a group edge to create a left/right or top/bottom split.
+- The drag badge shows the target side, or a plus for a tab. Code-cell tabs
+  display their execution prompts, including `[ ]` before execution.
 - Use Left/Right, Home/End, Enter/Space on tab strips.
 - Use the **Maximize Cell** and **Restore Layout** commands for transient
   panel-local inspection.

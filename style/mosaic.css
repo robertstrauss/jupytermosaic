@@ -12,6 +12,7 @@
 .mosaic-Notebook {
   --mosaic-cell-min-width: 160px;
   --mosaic-gap: 8px;
+  --mosaic-tab-bar-height: 24px;
 
   /* The rule drawn in the gap between two adjacent groups. */
   --mosaic-gutter-rule: rgb(0 0 0 / 20%);
@@ -308,6 +309,9 @@ svg[data-icon='mosaic:add-right'] {
   left: 0;
   right: 0;
   display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--mosaic-tab-bar-height);
   gap: 2px;
   overflow-x: auto;
   pointer-events: auto;
@@ -368,6 +372,69 @@ svg[data-icon='mosaic:add-right'] {
   border-radius: 2px;
   z-index: 4;
   pointer-events: none;
+}
+
+.mosaic-Notebook
+  .jp-Cell.jp-mod-dropTarget[data-mosaic-drop-side='center']::after {
+  inset: 25%;
+  opacity: 0.18;
+}
+
+.mosaic-drag-indicator {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--jp-border-color1);
+  border-radius: 4px;
+  background: var(--jp-layout-color1);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 30%);
+}
+
+.mosaic-drag-indicator::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border: 1px solid var(--jp-ui-font-color1);
+  border-radius: 2px;
+}
+
+.mosaic-drag-indicator::after {
+  content: '';
+  position: absolute;
+  background: var(--jp-brand-color1);
+}
+
+.mosaic-drag-indicator[data-mosaic-drop-side='left']::after {
+  inset: 5px auto 5px 5px;
+  width: 6px;
+}
+
+.mosaic-drag-indicator[data-mosaic-drop-side='right']::after {
+  inset: 5px 5px 5px auto;
+  width: 6px;
+}
+
+.mosaic-drag-indicator[data-mosaic-drop-side='top']::after {
+  inset: 5px 5px auto;
+  height: 6px;
+}
+
+.mosaic-drag-indicator[data-mosaic-drop-side='bottom']::after {
+  inset: auto 5px 5px;
+  height: 6px;
+}
+
+.mosaic-drag-indicator[data-mosaic-drop-side='center']::after {
+  content: '+';
+  inset: 5px;
+  color: var(--jp-brand-color1);
+  background: transparent;
+  font-size: 15px;
+  font-weight: bold;
+  line-height: 12px;
+  text-align: center;
 }
 
 .mosaic-Notebook

@@ -48,6 +48,8 @@ export interface IGridHost {
   cellNode(index: number): HTMLElement | null;
   /** Total number of cells in the notebook. */
   cellCount(): number;
+  /** Display label for a cell in a tab. */
+  cellTabLabel(index: number): string;
   /** Fallback height for a cell that has never been measured, in px. */
   estimateHeight(index: number): number;
   /** Request another layout pass (coalesced by the host). */
@@ -223,20 +225,28 @@ export class MosaicGrid {
     }
     let start = -1;
     let stop = -1;
-    for (const [index, placement] of solution.placements) {
+    const include = (indices: number[], placement: IPlacement) => {
       const y0 = this._rowOffsets[placement.rowStart - 1] ?? 0;
       const y1 =
         this._rowOffsets[placement.rowEnd - 1] ??
         this._rowOffsets[this._rowOffsets.length - 1] ??
         0;
       if (y1 >= top && y0 <= bottom) {
-        if (start < 0 || index < start) {
-          start = index;
-        }
-        if (index > stop) {
-          stop = index;
+        for (const index of indices) {
+          if (start < 0 || index < start) {
+            start = index;
+          }
+          if (index > stop) {
+            stop = index;
+          }
         }
       }
+    };
+    for (const [index, placement] of solution.placements) {
+      include([index], placement);
+    }
+    for (const entry of solution.managed) {
+      include(entry.cells, entry.placement);
     }
     if (start < 0) {
       return null;
@@ -456,13 +466,13 @@ export class MosaicGrid {
       if (!node) {
         continue;
       }
-      const placement = solution.placements.get(index);
+      const managed = solution.managedOwner.get(index);
+      const placement = managed?.placement ?? solution.placements.get(index);
       if (!placement) {
         this._park(node);
         continue;
       }
-      const managed = solution.managedOwner.get(index);
-      this._applyPlacement(node, managed ? managed.placement : placement);
+      this._applyPlacement(node, placement);
       node.classList.toggle('mosaic-managed', !!managed);
       if (!managed) {
         this._reset(node);
@@ -682,7 +692,19 @@ export class MosaicGrid {
       return node.size;
     }
     if (node.axis === 'col') {
-      return node.children.reduce((sum, c) => sum + this._naturalHeight(c), 0);
+      const total = node.children.reduce(
+        (sum, child) => sum + (child.weight > 0 ? child.weight : 1),
+        0
+      );
+      return node.children.reduce(
+        (height, child) =>
+          Math.max(
+            height,
+            (this._naturalHeight(child) * total) /
+              (child.weight > 0 ? child.weight : 1)
+          ),
+        0
+      );
     }
     return node.children.reduce(
       (max, c) => Math.max(max, this._naturalHeight(c)),
@@ -777,6 +799,29 @@ export class MosaicGrid {
 
   private _tabState = new Map<string, number>();
 
+  private _tabBarHeight(): number {
+    return (
+      parseFloat(
+        getComputedStyle(this.viewport).getPropertyValue(
+          '--mosaic-tab-bar-height'
+        )
+      ) || 24
+    );
+  }
+
+  /** Size automatically sized tab groups from their selected content. */
+  sizeAutomaticTabs(node: MosaicNode): void {
+    if (node.kind === 'cell') {
+      return;
+    }
+    node.children.forEach(child => this.sizeAutomaticTabs(child));
+    if (node.mode === 'tabs' && node.size === 0) {
+      const active = node.children[this._activeTab(node)];
+      node.size =
+        this._tabBarHeight() + (active ? this._naturalHeight(active) : 0);
+    }
+  }
+
   private _activeTab(node: IGroupNode): number {
     const stored = this._tabState.get(groupKey(node.path)) ?? 0;
     return Math.min(Math.max(stored, 0), Math.max(node.children.length - 1, 0));
@@ -843,6 +888,8 @@ export class MosaicGrid {
     let originX = x;
     let originY = y;
     let childClip = clip;
+    const tabBarHeight =
+      node.mode === 'tabs' ? Math.min(h, this._tabBarHeight()) : 0;
 
     if (node !== ctx.root.node && node.mode !== 'flow') {
       // A nested managed group: give it its own box, scroll and clip.
@@ -855,7 +902,7 @@ export class MosaicGrid {
       });
       this._nodesByKey.set(key, node);
 
-      const extent = node.axis === 'col' ? h : w;
+      const extent = node.axis === 'col' ? h - tabBarHeight : w;
       const content = this._contentOf(node);
       this._contentExtent.set(key, content);
       const scroll = Math.min(
@@ -872,7 +919,7 @@ export class MosaicGrid {
       childClip = intersect(clip, { x0: x, y0: y, x1: x + w, y1: y + h });
     } else if (node === ctx.root.node) {
       const key = groupKey(node.path);
-      const extent = node.axis === 'col' ? h : w;
+      const extent = node.axis === 'col' ? h - tabBarHeight : w;
       const content = this._contentOf(node);
       this._contentExtent.set(key, content);
       const scroll = Math.min(
@@ -885,6 +932,17 @@ export class MosaicGrid {
       } else {
         originX -= scroll;
       }
+    }
+
+    if (tabBarHeight) {
+      originY += tabBarHeight;
+      h -= tabBarHeight;
+      childClip = intersect(childClip, {
+        x0: x,
+        y0: y + tabBarHeight,
+        x1: x + w,
+        y1: y + tabBarHeight + h
+      });
     }
 
     const managed = node.mode !== 'flow';
@@ -1343,7 +1401,7 @@ export class MosaicGrid {
       tab.setAttribute('aria-selected', i === active ? 'true' : 'false');
       tab.textContent =
         child.kind === 'cell'
-          ? `Cell ${child.index + 1}`
+          ? this.host.cellTabLabel(child.index)
           : `${child.children.length} items`;
       tab.onclick = () => this.setActiveTab(node.path, i);
       tab.onkeydown = (event: KeyboardEvent) => {
