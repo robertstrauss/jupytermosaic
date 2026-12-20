@@ -94,8 +94,7 @@ export function mosaicOf(notebook: Notebook): MosaicNotebook | null {
 /** Convert the v1 tree to the existing renderer's in-memory legacy tree. */
 function layoutToLegacyRoot(
   root: LayoutNode | null,
-  indexById: ReadonlyMap<string, number>,
-  _activeTabs: ReadonlyMap<string, string>
+  indexById: ReadonlyMap<string, number>
 ): IGroupNode {
   const toNode = (node: LayoutNode): MosaicNode => {
     if (node.kind === 'cell') {
@@ -115,7 +114,11 @@ function layoutToLegacyRoot(
         mode: 'flow',
         size: 0,
         children: node.children
-          .filter(child => indexById.size === 0 || collectLayoutCellIds(child.node).every(id => indexById.has(id)))
+          .filter(
+            child =>
+              indexById.size === 0 ||
+              collectLayoutCellIds(child.node).every(id => indexById.has(id))
+          )
           .map(child => ({
             ...toNode(child.node),
             weight: child.weight
@@ -204,7 +207,9 @@ export class MosaicNotebook implements IGridHost {
       return {
         kind: 'rejected',
         layout: this._layoutDocument ?? { version: 1, root: null },
-        reason: this._layoutUnsupported ?? 'Collaboration fallback: layout writes are read-only.'
+        reason:
+          this._layoutUnsupported ??
+          'Collaboration fallback: layout writes are read-only.'
       };
     }
     if (!this._layoutDocument) {
@@ -218,8 +223,7 @@ export class MosaicNotebook implements IGridHost {
     if (sharedLayout !== undefined) {
       try {
         if (
-          JSON.stringify(sharedLayout) !==
-          JSON.stringify(this._layoutDocument)
+          JSON.stringify(sharedLayout) !== JSON.stringify(this._layoutDocument)
         ) {
           return {
             kind: 'rejected',
@@ -236,8 +240,9 @@ export class MosaicNotebook implements IGridHost {
       }
     }
     const live = this.notebook.model
-      ? Array.from({ length: this.notebook.model.cells.length }, (_, i) =>
-          this.notebook.model!.cells.get(i).id
+      ? Array.from(
+          { length: this.notebook.model.cells.length },
+          (_, i) => this.notebook.model!.cells.get(i).id
         )
       : [];
     const base = reconcileLayout(this._layoutDocument, live);
@@ -250,6 +255,12 @@ export class MosaicNotebook implements IGridHost {
       this.notebook.model!.setMetadata(MOSAIC_LAYOUT_KEY, result.layout);
     });
     this._layoutDocument = result.layout;
+    if (result.select) {
+      this._viewState.selectedTabByGroup.set(
+        result.select.groupId,
+        result.select.tabId
+      );
+    }
     this.requestUpdate();
     return result;
   }
@@ -280,7 +291,11 @@ export class MosaicNotebook implements IGridHost {
     return this._viewState.projection?.kind === 'maximize';
   }
 
-  resizeSplit(splitId: string, adjacentRefs: [number, number], fraction: number): void {
+  resizeSplit(
+    splitId: string,
+    adjacentRefs: [number, number],
+    fraction: number
+  ): void {
     this.applyLayoutIntent({
       kind: 'resize',
       splitId,
@@ -653,12 +668,15 @@ export class MosaicNotebook implements IGridHost {
       );
     } else if (!this._layoutDocument) {
       // Legacy migration is read-only until the first accepted structural edit.
+      // It follows the saved paths and group state, so the arrangement the user
+      // sees is the one the first edit starts from.
       this._layoutDocument = migrateLegacyLayout(
         Array.from(indexById.keys()),
         cells.map(c => this.pathOf(c.model)),
-        cells.map((_, i) =>
-          Number(cells[i]?.model.getMetadata(WEIGHT_KEY)) || 1
-        )
+        cells.map(
+          (_, i) => Number(cells[i]?.model.getMetadata(WEIGHT_KEY)) || 1
+        ),
+        path => this.groupState(path)
       );
     }
 
@@ -688,13 +706,7 @@ export class MosaicNotebook implements IGridHost {
           };
         }
       }
-      root = layoutToLegacyRoot(
-        renderLayout?.root ?? null,
-        indexById,
-        new Map(
-          Array.from(this._viewState.selectedTabByGroup.entries())
-        )
-      );
+      root = layoutToLegacyRoot(renderLayout?.root ?? null, indexById);
     } else {
       root = buildTree(
         cells.map(c => this.pathOf(c.model)),
@@ -707,7 +719,8 @@ export class MosaicNotebook implements IGridHost {
       const seedTabs = (node: LayoutNode): void => {
         if (node.kind === 'tabs') {
           const selected =
-            this._viewState.selectedTabByGroup.get(node.id) ?? node.defaultTabId;
+            this._viewState.selectedTabByGroup.get(node.id) ??
+            node.defaultTabId;
           const index = node.tabs.findIndex(tab => tab.id === selected);
           this.grid.setInitialTab(['layout', node.id], index >= 0 ? index : 0);
           for (const tab of node.tabs) {
@@ -729,7 +742,11 @@ export class MosaicNotebook implements IGridHost {
     // back flattened. Collapsing in memory keeps the display right meanwhile.
     const persist = this._repairPending;
     this._repairPending = false;
-    if (rawLayout === undefined && persist && this._writeBackPaths(cellPaths(root))) {
+    if (
+      rawLayout === undefined &&
+      persist &&
+      this._writeBackPaths(cellPaths(root))
+    ) {
       // Paths moved, so group state now hangs off different keys: rebuild from
       // the repaired metadata rather than patching the tree's own paths.
       root = buildTree(

@@ -123,7 +123,11 @@ export function mosaicDrop(notebook: Notebook, event: Drag.Event): void {
     if (sourceId) {
       let destination:
         | { kind: 'center'; target: { kind: 'cell'; cellId: string } }
-        | { kind: 'edge'; target: { kind: 'cell'; cellId: string }; side: DropSide };
+        | {
+            kind: 'edge';
+            target: { kind: 'cell'; cellId: string };
+            side: DropSide;
+          };
       if (hit.kind === 'gutter') {
         const targetIndex =
           hit.gutter.cellAfter >= 0
@@ -134,10 +138,21 @@ export function mosaicDrop(notebook: Notebook, event: Drag.Event): void {
           event.dropAction = 'none';
           return;
         }
+        // Land on the edge of the target that faces the seam. When the gutter
+        // sits before a child, that child's leading edge faces it; a trailing
+        // gutter has only the child before it, whose trailing edge faces it.
+        const leadingFace = hit.gutter.cellAfter >= 0;
+        const vertical = hit.gutter.axis === 'col';
         destination = {
           kind: 'edge',
           target: { kind: 'cell', cellId: target.model.id },
-          side: hit.gutter.axis === 'col' ? 'bottom' : 'right'
+          side: leadingFace
+            ? vertical
+              ? 'top'
+              : 'left'
+            : vertical
+              ? 'bottom'
+              : 'right'
         };
       } else {
         const target = notebook.widgets[hit.index];
@@ -152,7 +167,10 @@ export function mosaicDrop(notebook: Notebook, event: Drag.Event): void {
           event.clientY > rect.top + rect.height * 0.25 &&
           event.clientY < rect.bottom - rect.height * 0.25;
         destination = inCenter
-          ? { kind: 'center', target: { kind: 'cell', cellId: target.model.id } }
+          ? {
+              kind: 'center',
+              target: { kind: 'cell', cellId: target.model.id }
+            }
           : {
               kind: 'edge',
               target: { kind: 'cell', cellId: target.model.id },

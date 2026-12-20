@@ -1,6 +1,7 @@
 import {
   applyLayoutIntent,
   createLayoutId,
+  findLayoutGroup,
   migrateLegacyLayout,
   normalizeLayoutDocument,
   reconcileLayout,
@@ -50,18 +51,20 @@ describe('versioned layout model', () => {
       ok: false,
       reason: 'unsupported-version'
     });
-    expect(validateLayoutDocument({
-      version: 1,
-      root: {
-        kind: 'split',
-        id: 'split-a',
-        axis: 'horizontal',
-        children: [
-          { weight: 0, node: cell('a') },
-          { weight: 1, node: cell('b') }
-        ]
-      }
-    })).toMatchObject({ ok: false, reason: 'malformed' });
+    expect(
+      validateLayoutDocument({
+        version: 1,
+        root: {
+          kind: 'split',
+          id: 'split-a',
+          axis: 'horizontal',
+          children: [
+            { weight: 0, node: cell('a') },
+            { weight: 1, node: cell('b') }
+          ]
+        }
+      })
+    ).toMatchObject({ ok: false, reason: 'malformed' });
   });
 
   it('reconciles deletions and inserts missing cells once', () => {
@@ -83,11 +86,7 @@ describe('versioned layout model', () => {
   });
 
   it('migrates a legacy notebook to a stable-id v1 document', () => {
-    const migrated = migrateLegacyLayout(['a', 'b', 'c'], [
-      [],
-      [],
-      []
-    ]);
+    const migrated = migrateLegacyLayout(['a', 'b', 'c'], [[], [], []]);
     expect(migrated.version).toBe(1);
     expect(validateLayoutDocument(migrated).ok).toBe(true);
   });
@@ -107,11 +106,15 @@ describe('versioned layout model', () => {
         ]
       }
     };
-    const reordered = applyLayoutIntent(layout, {
-      kind: 'move',
-      source: { kind: 'tab', tabId: 'tab-b' },
-      destination: { kind: 'gap', groupId: 'tabs-a', beforeTabId: 'tab-d' }
-    }, { create: prefix => createLayoutId(prefix) });
+    const reordered = applyLayoutIntent(
+      layout,
+      {
+        kind: 'move',
+        source: { kind: 'tab', tabId: 'tab-b' },
+        destination: { kind: 'gap', groupId: 'tabs-a', beforeTabId: 'tab-d' }
+      },
+      { create: prefix => createLayoutId(prefix) }
+    );
     expect(reordered.kind).toBe('changed');
   });
 
@@ -149,5 +152,201 @@ describe('versioned layout model', () => {
       }
     });
     expect(rejected.kind).toBe('rejected');
+  });
+
+  it('keeps the legacy arrangement when migrating, instead of flattening it', () => {
+    // a sits at the root column; b and c share a row group beneath it.
+    const migrated = migrateLegacyLayout(
+      ['a', 'b', 'c'],
+      [[], ['row1'], ['row1']]
+    );
+    expect(validateLayoutDocument(migrated).ok).toBe(true);
+    const root = migrated.root;
+    if (root?.kind !== 'split') throw new Error('expected a split root');
+    expect(root.axis).toBe('vertical');
+    const row = root.children[1].node;
+    if (row.kind !== 'split') throw new Error('expected the row to survive');
+    expect(row.axis).toBe('horizontal');
+    expect(row.children.map(child => child.node)).toEqual([
+      cell('b'),
+      cell('c')
+    ]);
+  });
+
+  it('migrates a legacy tab group with its saved active tab', () => {
+    const migrated = migrateLegacyLayout(
+      ['a', 'b'],
+      [['tabs1'], ['tabs1']],
+      [],
+      path => (path.join('/') === 'tabs1' ? { mode: 'tabs', activeTab: 1 } : {})
+    );
+    expect(validateLayoutDocument(migrated).ok).toBe(true);
+    const root = migrated.root;
+    if (root?.kind !== 'tabs') throw new Error('expected a tab strip');
+    expect(root.tabs.map(tab => tab.content)).toEqual([cell('a'), cell('b')]);
+    expect(root.defaultTabId).toBe(root.tabs[1].id);
+  });
+
+  it('moves a cell onto a cell centre by wrapping it in a tab strip', () => {
+    const layout: IMosaicLayoutDocument = {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'split-a',
+        axis: 'horizontal',
+        children: [
+          { weight: 1, node: cell('a') },
+          { weight: 1, node: cell('b') }
+        ]
+      }
+    };
+    const result = applyLayoutIntent(layout, {
+      kind: 'move',
+      source: { kind: 'cell', cellId: 'b' },
+      destination: { kind: 'center', target: { kind: 'cell', cellId: 'a' } }
+    });
+    if (result.kind !== 'changed') throw new Error(result.kind);
+    expect(validateLayoutDocument(result.layout).ok).toBe(true);
+    if (result.layout.root?.kind !== 'tabs')
+      throw new Error('expected a tab strip');
+    expect(result.select?.groupId).toBe(result.layout.root.id);
+  });
+
+  it('keeps a moved tab its ID when it lands in another group', () => {
+    const layout: IMosaicLayoutDocument = {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'split-a',
+        axis: 'horizontal',
+        children: [
+          {
+            weight: 1,
+            node: {
+              kind: 'tabs',
+              id: 'tabs-x',
+              defaultTabId: 'tab-x1',
+              tabs: [
+                { id: 'tab-x1', content: cell('a') },
+                { id: 'tab-x2', content: cell('b') }
+              ]
+            }
+          },
+          {
+            weight: 1,
+            node: {
+              kind: 'tabs',
+              id: 'tabs-y',
+              defaultTabId: 'tab-y1',
+              tabs: [
+                { id: 'tab-y1', content: cell('c') },
+                { id: 'tab-y2', content: cell('d') }
+              ]
+            }
+          }
+        ]
+      }
+    };
+    const result = applyLayoutIntent(layout, {
+      kind: 'move',
+      source: { kind: 'tab', tabId: 'tab-x2' },
+      destination: { kind: 'gap', groupId: 'tabs-y', beforeTabId: 'tab-y1' }
+    });
+    if (result.kind !== 'changed') throw new Error(result.kind);
+    const target = findLayoutGroup(result.layout.root, 'tabs-y');
+    if (target?.kind !== 'tabs') throw new Error('tabs-y missing');
+    expect(target.tabs.map(tab => tab.id)).toEqual([
+      'tab-x2',
+      'tab-y1',
+      'tab-y2'
+    ]);
+  });
+
+  it('treats a centre drop into the tab group that already holds the tab as no change', () => {
+    const layout: IMosaicLayoutDocument = {
+      version: 1,
+      root: {
+        kind: 'tabs',
+        id: 'tabs-a',
+        defaultTabId: 'tab-a',
+        tabs: [
+          { id: 'tab-a', content: cell('a') },
+          { id: 'tab-b', content: cell('b') }
+        ]
+      }
+    };
+    const result = applyLayoutIntent(layout, {
+      kind: 'move',
+      source: { kind: 'tab', tabId: 'tab-b' },
+      destination: {
+        kind: 'center',
+        target: { kind: 'group', groupId: 'tabs-a' }
+      }
+    });
+    expect(result.kind).toBe('unchanged');
+  });
+
+  it('keeps a one-tab group in place when its last sibling tab leaves', () => {
+    const layout: IMosaicLayoutDocument = {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'split-a',
+        axis: 'horizontal',
+        children: [
+          {
+            weight: 1,
+            node: {
+              kind: 'tabs',
+              id: 'tabs-a',
+              defaultTabId: 'tab-a',
+              tabs: [
+                { id: 'tab-a', content: cell('a') },
+                { id: 'tab-b', content: cell('b') }
+              ]
+            }
+          },
+          { weight: 1, node: cell('c') }
+        ]
+      }
+    };
+    const result = applyLayoutIntent(layout, {
+      kind: 'move',
+      source: { kind: 'tab', tabId: 'tab-b' },
+      destination: {
+        kind: 'edge',
+        target: { kind: 'cell', cellId: 'c' },
+        side: 'right'
+      }
+    });
+    if (result.kind !== 'changed') throw new Error(result.kind);
+    expect(validateLayoutDocument(result.layout).ok).toBe(true);
+    const kept = findLayoutGroup(result.layout.root, 'tabs-a');
+    if (kept?.kind !== 'tabs')
+      throw new Error('tabs-a should survive as a one-tab group');
+    expect(kept.tabs.map(tab => tab.id)).toEqual(['tab-a']);
+  });
+
+  it('clamps a resize so no child weight reaches zero', () => {
+    const layout: IMosaicLayoutDocument = {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'split-a',
+        axis: 'horizontal',
+        children: [
+          { weight: 1, node: cell('a') },
+          { weight: 1, node: cell('b') }
+        ]
+      }
+    };
+    const result = applyLayoutIntent(layout, {
+      kind: 'resize',
+      splitId: 'split-a',
+      adjacentRefs: [0, 1],
+      fraction: 0
+    });
+    if (result.kind !== 'changed') throw new Error(result.kind);
+    expect(validateLayoutDocument(result.layout).ok).toBe(true);
   });
 });
