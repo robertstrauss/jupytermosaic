@@ -181,6 +181,12 @@ export class MosaicNotebook implements IGridHost {
   private _watched = new WeakSet<ICellModel>();
   private _disposed = false;
   private _layoutDocument: IMosaicLayoutDocument | null = null;
+  /**
+   * The shared `mosaic_layout` metadata exactly as last read or written, as
+   * JSON. Stale-edit checks compare against this, not `_layoutDocument`, which
+   * is reconciled against the live cells and so drifts after any insert/delete.
+   */
+  private _sharedSnapshot: string | null = null;
   private _layoutUnsupported: string | null = null;
   private _viewState: ILayoutViewState = {
     selectedTabByGroup: new Map()
@@ -216,16 +222,9 @@ export class MosaicNotebook implements IGridHost {
     }
     const sharedLayout = this.notebook.model?.getMetadata(MOSAIC_LAYOUT_KEY);
     if (sharedLayout !== undefined) {
+      let current: string;
       try {
-        if (
-          JSON.stringify(sharedLayout) !== JSON.stringify(this._layoutDocument)
-        ) {
-          return {
-            kind: 'rejected',
-            layout: this._layoutDocument,
-            reason: 'Layout changed in another panel; stale preview cancelled.'
-          };
-        }
+        current = JSON.stringify(sharedLayout);
       } catch {
         return {
           kind: 'rejected',
@@ -233,13 +232,15 @@ export class MosaicNotebook implements IGridHost {
           reason: 'Could not verify the shared layout snapshot.'
         };
       }
+      if (current !== this._sharedSnapshot) {
+        return {
+          kind: 'rejected',
+          layout: this._layoutDocument,
+          reason: 'Layout changed in another panel; stale preview cancelled.'
+        };
+      }
     }
-    const live = this.notebook.model
-      ? Array.from(
-          { length: this.notebook.model.cells.length },
-          (_, i) => this.notebook.model!.cells.get(i).id
-        )
-      : [];
+    const live = this.liveCellIds();
     const base = reconcileLayout(this._layoutDocument, live);
     const result = applyLayoutIntent(base, intent);
     if (result.kind !== 'changed' || !this.notebook.model) {
@@ -249,6 +250,7 @@ export class MosaicNotebook implements IGridHost {
     this.notebook.model.sharedModel.transact(() => {
       this.notebook.model!.setMetadata(MOSAIC_LAYOUT_KEY, result.layout);
     });
+    this._sharedSnapshot = JSON.stringify(result.layout);
     this._layoutDocument = result.layout;
     if (result.select) {
       this._viewState.selectedTabByGroup.set(
@@ -264,15 +266,24 @@ export class MosaicNotebook implements IGridHost {
     if (!this.cellCount()) {
       return false;
     }
-    const index = Array.from({ length: this.cellCount() }, (_, i) => i).find(
-      i => this.notebook.widgets[i].model.id === cellId
-    );
-    if (index === undefined) {
+    if (!this.liveCellIds().includes(cellId)) {
       return false;
     }
     this._viewState.projection = { kind: 'maximize', cellId };
     this.requestUpdate();
     return true;
+  }
+
+  /** Ids of the notebook's live cells, in notebook order. */
+  private liveCellIds(): string[] {
+    const model = this.notebook.model;
+    if (!model) {
+      return [];
+    }
+    return Array.from(
+      { length: model.cells.length },
+      (_, i) => model.cells.get(i).id
+    );
   }
 
   restoreLayout(): void {
@@ -656,6 +667,8 @@ export class MosaicNotebook implements IGridHost {
     // malformed metadata is preserved and renders linearly rather than being
     // silently overwritten.
     const rawLayout = model.getMetadata(MOSAIC_LAYOUT_KEY);
+    this._sharedSnapshot =
+      rawLayout === undefined ? null : JSON.stringify(rawLayout);
     if (rawLayout !== undefined) {
       const validation = validateLayoutDocument(rawLayout);
       if (!validation.ok) {

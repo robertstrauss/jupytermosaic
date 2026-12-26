@@ -116,13 +116,15 @@ order. Dragging a visual tile never calls `Notebook.moveCell`.
 - Use Left/Right, Home/End, Enter/Space on tab strips.
 - Use the **Maximize Cell** and **Restore Layout** commands for transient
   panel-local inspection.
-- Use the Resize separator with pointer or arrow keys.
+- Use the Resize separator with pointer or arrow keys. Arrow keys currently set
+  the split to a fixed 45/55 share per press rather than stepping it.
 
 Standard Jupyter still ignores `mosaic_layout` and shows the notebook linearly.
 Older Mosaic versions should retain the legacy `mosaic` metadata fallback.
 Unsupported or malformed `mosaic_layout` metadata is preserved and rendered
-linearly; docking is disabled until it is explicitly reset. Real-time
-concurrent structural writes are not enabled by this first implementation.
+linearly; docking stays disabled until that metadata is corrected or removed.
+There is no in-panel reset control yet. Real-time concurrent structural writes
+are not enabled by this first implementation.
 
 # New Features - v2.0
 

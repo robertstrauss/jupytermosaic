@@ -344,4 +344,88 @@ describe('versioned layout model', () => {
     if (result.kind !== 'changed') throw new Error(result.kind);
     expect(validateLayoutDocument(result.layout).ok).toBe(true);
   });
+
+  it('treats a tab gap before or after the moving tab as a no-op', () => {
+    const layout: IMosaicLayoutDocument = {
+      version: 1,
+      root: {
+        kind: 'tabs',
+        id: 'tabs-a',
+        defaultTabId: 'tab-a',
+        tabs: [
+          { id: 'tab-a', content: cell('a') },
+          { id: 'tab-b', content: cell('b') },
+          { id: 'tab-c', content: cell('c') }
+        ]
+      }
+    };
+    const drop = (beforeTabId?: string) =>
+      applyLayoutIntent(layout, {
+        kind: 'move',
+        source: { kind: 'tab', tabId: 'tab-b' },
+        destination: { kind: 'gap', groupId: 'tabs-a', beforeTabId }
+      });
+    // Before itself, and immediately after itself (= before tab-c).
+    expect(drop('tab-b').kind).toBe('unchanged');
+    expect(drop('tab-c').kind).toBe('unchanged');
+    // Appending the last tab to the end is also a no-op.
+    const last = applyLayoutIntent(layout, {
+      kind: 'move',
+      source: { kind: 'tab', tabId: 'tab-c' },
+      destination: { kind: 'gap', groupId: 'tabs-a' }
+    });
+    expect(last.kind).toBe('unchanged');
+    // A gap two places away is a real move.
+    expect(drop('tab-a').kind).toBe('changed');
+  });
+
+  it('reports a resize that changes nothing as unchanged', () => {
+    const layout: IMosaicLayoutDocument = {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'split-a',
+        axis: 'horizontal',
+        children: [
+          { weight: 1, node: cell('a') },
+          { weight: 1, node: cell('b') }
+        ]
+      }
+    };
+    expect(
+      applyLayoutIntent(layout, {
+        kind: 'resize',
+        splitId: 'split-a',
+        adjacentRefs: [0, 1],
+        fraction: 0.5
+      }).kind
+    ).toBe('unchanged');
+  });
+
+  it('reports a duplicate group id as duplicate-id, not malformed', () => {
+    const raw = {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'shared-id',
+        axis: 'horizontal',
+        children: [
+          { weight: 1, node: cell('a') },
+          {
+            weight: 1,
+            node: {
+              kind: 'tabs',
+              id: 'shared-id',
+              defaultTabId: 'tab-b',
+              tabs: [{ id: 'tab-b', content: cell('b') }]
+            }
+          }
+        ]
+      }
+    };
+    expect(validateLayoutDocument(raw)).toMatchObject({
+      ok: false,
+      reason: 'duplicate-id'
+    });
+  });
 });

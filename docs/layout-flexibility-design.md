@@ -23,11 +23,11 @@ that group to see both. Run All still runs Analysis between A and B. Show
 the notebook position in the tab tooltip and offer **Reveal in Notebook Order**
 to inspect the linear view without rewriting the layout.
 
-| Action | What changes | Who sees it |
-|---|---|---|
-| Dock, reorder tabs, resize | Saved visual tree | Mosaic readers of the notebook |
-| Switch tabs, maximize, inspect linear order | Current panel only | This viewer |
-| Insert, delete, reorder notebook cells | Notebook cell list | All readers, including standard Jupyter |
+| Action                                      | What changes       | Who sees it                             |
+| ------------------------------------------- | ------------------ | --------------------------------------- |
+| Dock, reorder tabs, resize                  | Saved visual tree  | Mosaic readers of the notebook          |
+| Switch tabs, maximize, inspect linear order | Current panel only | This viewer                             |
+| Insert, delete, reorder notebook cells      | Notebook cell list | All readers, including standard Jupyter |
 
 Defer [cell stacks](#optional-cell-stacks-as-dockable-units) to a later format
 version. Version 1 must not emit nodes its renderer cannot display.
@@ -101,14 +101,14 @@ Keep a lone cell compact: show its drag handle and menu without a permanent
 tab strip. Show the strip for two or more tabs. Drag a tab to move its entire
 content; use a separately labelled group handle to move the whole group.
 
-| Drop target | Preview and result |
-|---|---|
-| Gap in a tab strip | Insertion caret; move before the indicated tab or append at the end |
-| Center of a different group | Highlight the group; append one tab and select it locally |
+| Drop target                 | Preview and result                                                      |
+| --------------------------- | ----------------------------------------------------------------------- |
+| Gap in a tab strip          | Insertion caret; move before the indicated tab or append at the end     |
+| Center of a different group | Highlight the group; append one tab and select it locally               |
 | Center of a standalone cell | Create a group with the original cell first and the incoming tab second |
-| Left / right edge | Split the target side by side, incoming item on the indicated side |
-| Top / bottom edge | Split the target vertically, incoming item above / below |
-| Own group's center | No change; use the strip to reorder |
+| Left / right edge           | Split the target side by side, incoming item on the indicated side      |
+| Top / bottom edge           | Split the target vertically, incoming item above / below                |
+| Own group's center          | No change; use the strip to reorder                                     |
 
 The strip wins over the body. Within the body, target the innermost visible
 tile (a bare cell or its immediate tab group); use the group handle/menu to
@@ -550,30 +550,70 @@ by default. Hiding DOM nodes is not virtualization. Exercise the
 [scroll reroute](../src/MosaicNotebook.ts#L575) after revealing a hidden tab,
 including when its output height changes while offscreen.
 
-| Module | Responsibility |
-|---|---|
-| `MosaicTree` or successor pure model | Validate/normalize the versioned tree and solve split geometry and tab visibility |
-| Layout operations | Apply moves and resizes, prune and validate; return structured results |
-| `MosaicNotebook` | Load/migrate the document, reconcile cell IDs after notebook edits, persist accepted operations, and schedule rebuilds |
-| `MosaicGrid` | Render the solution, tab bars, splitters, focus behavior, drop previews and transient projections without owning layout policy |
-| `mosaicdrag` | Resolve pointer geometry and ask the operation seam to validate/apply a semantic drop |
+| Module                               | Responsibility                                                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `MosaicTree` or successor pure model | Validate/normalize the versioned tree and solve split geometry and tab visibility                                              |
+| Layout operations                    | Apply moves and resizes, prune and validate; return structured results                                                         |
+| `MosaicNotebook`                     | Load/migrate the document, reconcile cell IDs after notebook edits, persist accepted operations, and schedule rebuilds         |
+| `MosaicGrid`                         | Render the solution, tab bars, splitters, focus behavior, drop previews and transient projections without owning layout policy |
+| `mosaicdrag`                         | Resolve pointer geometry and ask the operation seam to validate/apply a semantic drop                                          |
 
 This is a larger change than adding more modes to the existing path tree, but it
 keeps visual topology in one authoritative model and leaves Jupyter's notebook
 cell list authoritative for execution.
 
+## Implementation status and known gaps
+
+Fixed in this branch, and covered by the pure model tests in
+`src/__tests__/layout-model.spec.ts`: self-drops and adjacent tab-gap drops are
+no-ops that write nothing; a resize that changes nothing is `unchanged`; and a
+duplicate group id is reported as `duplicate-id`. Also fixed, but not covered by
+an automated test because it lives in the Jupyter integration: the stale-edit
+check compares the shared metadata with the snapshot last read or written, so
+ordinary inserts and deletes no longer block later layout edits.
+
+Still open against the requirements above:
+
+- **Commands and menus.** Reveal in Notebook Order, Move Tab, Move Group, and
+  the Split commands are not registered. Only Maximize and Restore exist.
+- **Drag sources.** Tab groups and split subtrees have no drag handles, and a
+  gap in a tab strip has no insertion caret.
+- **Resize.** Pointer drags write metadata on every move, so each move is an
+  undo entry. The spec asks for a preview during the drag, one commit on
+  release, and Escape to cancel. A pointer drag also starts from 50/50 rather
+  than the split's current ratio. Arrow keys set a fixed 45/55 share instead of
+  a 5-point step.
+- **Maximize.** No toolbar or context-menu entry. Drag and resize are not
+  disabled while a cell is maximized. On a legacy notebook the projection only
+  applies once `mosaic_layout` exists.
+- **Reconciliation.** Missing cells are appended as siblings of the whole root,
+  not placed after their nearest notebook predecessor. Legacy `scroll` groups
+  are converted to plain splits, which the spec forbids. Path inference runs
+  before the layout reader is chosen, although the spec orders them the other
+  way.
+- **Unsupported state.** `_layoutUnsupported` is set but never shown to the
+  user, and there is no explanation or reset control.
+- **Tests.** Coverage is limited to the pure model. The Jupyter integration,
+  no-dirty-on-open, undo, Run All order, and the UI accessibility checks have
+  no automated tests. `ui-tests/tests/docking.spec.ts` has one test.
+- **Scope beyond the spec.** Execution-prompt tab labels and the drag-indicator
+  badge are not in the spec's scope. Demo notebook churn should be reviewed
+  before merging.
+
+Phase 6 (collaborative writes) remains disabled.
+
 ## Delivery sequence
 
-| Phase | Deliverable | Completion criteria |
-|---|---|---|
-| 0. Feasibility and contract | Test stable IDs, windowing, undo and shared writes; define v1 and pure operations | Every cell appears once; unsupported writes gated; sparse layouts profiled |
-| 1. Migration | Translate existing path layouts and preserve legacy rendering defaults | Existing notebooks open unchanged; opening alone does not dirty the file |
-| 2. Tabs | Render groups, reorder tabs, reveal hidden cells | Order and defaults survive reopen; local selections survive rebuilds without dirtying the file |
-| 3. Maximize/restore | Add cell action, canvas projection, restore control, and panel-local view state | Maximize/restore preserves the exact persisted tree and works across rebuild/resize |
-| 4. Docking | Center/edge targets for cells and whole subtrees with preview | Dock, merge, split, undock/redock work for nested layouts; invalid drops are no-ops |
-| 5. Resizing | Splitter drag and keyboard resizing with persisted relative weights | Ratios round-trip; narrow panels do not rewrite preferred ratios |
-| 6. Collaborative writes | Enable only after concurrent-operation and reconnection tests | No silent loss of concurrent changes |
-| Later: optional cell stacks | Extend the format and renderer together | Members move together and execute in notebook order |
+| Phase                       | Deliverable                                                                       | Completion criteria                                                                            |
+| --------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| 0. Feasibility and contract | Test stable IDs, windowing, undo and shared writes; define v1 and pure operations | Every cell appears once; unsupported writes gated; sparse layouts profiled                     |
+| 1. Migration                | Translate existing path layouts and preserve legacy rendering defaults            | Existing notebooks open unchanged; opening alone does not dirty the file                       |
+| 2. Tabs                     | Render groups, reorder tabs, reveal hidden cells                                  | Order and defaults survive reopen; local selections survive rebuilds without dirtying the file |
+| 3. Maximize/restore         | Add cell action, canvas projection, restore control, and panel-local view state   | Maximize/restore preserves the exact persisted tree and works across rebuild/resize            |
+| 4. Docking                  | Center/edge targets for cells and whole subtrees with preview                     | Dock, merge, split, undock/redock work for nested layouts; invalid drops are no-ops            |
+| 5. Resizing                 | Splitter drag and keyboard resizing with persisted relative weights               | Ratios round-trip; narrow panels do not rewrite preferred ratios                               |
+| 6. Collaborative writes     | Enable only after concurrent-operation and reconnection tests                     | No silent loss of concurrent changes                                                           |
+| Later: optional cell stacks | Extend the format and renderer together                                           | Members move together and execute in notebook order                                            |
 
 ```mermaid
 flowchart LR

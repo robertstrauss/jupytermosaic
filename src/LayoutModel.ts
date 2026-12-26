@@ -208,6 +208,7 @@ export function validateLayoutDocument(raw: unknown): LayoutValidation {
         return false;
       }
       if (layoutIds.has(node.id)) {
+        duplicateId = true;
         return false;
       }
       layoutIds.add(node.id);
@@ -548,6 +549,33 @@ function parentTabsId(root: LayoutNode | null, tabId: string): string | null {
   return null;
 }
 
+/**
+ * A tab dropped into a gap of its own strip.  The gap is measured against the
+ * strip as it is now: a gap before the tab itself, or immediately after it,
+ * would leave the order unchanged.
+ */
+function isSelfGapDrop(
+  root: LayoutNode,
+  source: LayoutSource,
+  destination: { groupId: string; beforeTabId?: string }
+): boolean {
+  if (source.kind !== 'tab') {
+    return false;
+  }
+  if (parentTabsId(root, source.tabId) !== destination.groupId) {
+    return false;
+  }
+  const group = findLayoutGroup(root, destination.groupId);
+  if (!group || group.kind !== 'tabs') {
+    return false;
+  }
+  const from = group.tabs.findIndex(tab => tab.id === source.tabId);
+  const to = destination.beforeTabId
+    ? group.tabs.findIndex(tab => tab.id === destination.beforeTabId)
+    : group.tabs.length;
+  return from >= 0 && (to === from || to === from + 1);
+}
+
 /** A move that would leave the layout exactly as it is. */
 function isSelfDrop(
   root: LayoutNode,
@@ -555,7 +583,7 @@ function isSelfDrop(
   destination: LayoutDestination
 ): boolean {
   if (destination.kind === 'gap') {
-    return false;
+    return isSelfGapDrop(root, source, destination);
   }
   const target = destination.target;
   if (target.kind === 'cell') {
@@ -645,6 +673,11 @@ export function applyLayoutIntent(
       Math.min(1 - MIN_RESIZE_SHARE, intent.fraction)
     );
     const combined = split.children[a].weight + split.children[b].weight;
+    const unchanged =
+      Math.abs(split.children[a].weight - combined * fraction) < 1e-9;
+    if (unchanged) {
+      return { kind: 'unchanged', layout };
+    }
     split.children[a].weight = combined * fraction;
     split.children[b].weight = combined * (1 - fraction);
     const resized = normalizeLayoutDocument(result);

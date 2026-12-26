@@ -186,9 +186,9 @@ export function mosaicDrop(notebook: Notebook, event: Drag.Event): void {
   // Once mosaic_layout exists, visual moves are pure layout edits and must never
   // reorder the notebook or patch legacy cell paths.
   if (mosaic && mosaic.layoutDocument && !mosaic.layoutUnsupported) {
-    // A multi-cell drag is a notebook-range operation.  Preserve it as an
-    // outer tab containing a vertical split until a later format explicitly
-    // adds stacks; for v1, reject rather than reorder notebook cells.
+    // A multi-cell drag is a notebook-range operation.  Stacks that would hold
+    // several cells as one dockable unit are deferred, so for v1 the drop is
+    // rejected rather than reordering notebook cells.
     if (toMove.length > 1) {
       event.dropAction = 'none';
       return;

@@ -59,10 +59,10 @@ export interface IGridHost {
   /** Persist a group state change (this *does* dirty the notebook). */
   saveGroupState(node: IGroupNode, state: Record<string, unknown>): void;
   /** Record a local tab selection without changing shared layout metadata. */
-  setTabSelection?(path: string[], index: number): void;
-  isMaximized?(): boolean;
-  restoreLayout?(): void;
-  resizeSplit?(
+  setTabSelection(path: string[], index: number): void;
+  isMaximized(): boolean;
+  restoreLayout(): void;
+  resizeSplit(
     splitId: string,
     adjacentRefs: [number, number],
     fraction: number
@@ -512,13 +512,13 @@ export class MosaicGrid {
   private _projectionControl: HTMLElement | null = null;
 
   private _updateProjectionControl(): void {
-    if (this.host.isMaximized?.()) {
+    if (this.host.isMaximized()) {
       if (!this._projectionControl) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'mosaic-restore-layout';
         button.textContent = 'Restore Layout';
-        button.onclick = () => this.host.restoreLayout?.();
+        button.onclick = () => this.host.restoreLayout();
         this._overlay.appendChild(button);
         this._projectionControl = button;
       }
@@ -829,7 +829,7 @@ export class MosaicGrid {
 
   setActiveTab(path: string[], index: number): void {
     this._tabState.set(groupKey(path), index);
-    this.host.setTabSelection?.(path, index);
+    this.host.setTabSelection(path, index);
     this.host.requestUpdate();
   }
 
@@ -1163,27 +1163,16 @@ export class MosaicGrid {
         gutter.axis === 'col' ? 'horizontal' : 'vertical'
       );
       el.onkeydown = (key: KeyboardEvent) => {
-        if (
-          gutter.path[0] !== 'layout' ||
-          gutter.path.length < 2 ||
-          gutter.index <= 0
-        ) {
-          return;
-        }
-        const decrease =
-          (gutter.axis === 'col' && key.key === 'ArrowUp') ||
-          (gutter.axis === 'row' && key.key === 'ArrowLeft');
-        const increase =
-          (gutter.axis === 'col' && key.key === 'ArrowDown') ||
-          (gutter.axis === 'row' && key.key === 'ArrowRight');
-        if (!decrease && !increase) {
+        const target = gutterResizeTarget(gutter);
+        const direction = target ? gutterArrowDirection(gutter, key.key) : null;
+        if (!target || !direction) {
           return;
         }
         key.preventDefault();
-        this.host.resizeSplit?.(
-          gutter.path[gutter.path.length - 1],
-          [gutter.index - 1, gutter.index],
-          decrease ? 0.45 : 0.55
+        this.host.resizeSplit(
+          target.splitId,
+          target.refs,
+          direction === 'shrink' ? KEYBOARD_SHRINK_SHARE : KEYBOARD_GROW_SHARE
         );
       };
       el.classList.toggle('mosaic-gutter-seam', gutter.between);
@@ -1191,16 +1180,12 @@ export class MosaicGrid {
       el.style.width = `${Math.max(0, r.x1 - r.x0)}px`;
       el.style.height = `${Math.max(0, r.y1 - r.y0)}px`;
       el.onpointerdown = (down: PointerEvent) => {
-        if (
-          gutter.path[0] !== 'layout' ||
-          gutter.path.length < 2 ||
-          gutter.index <= 0
-        ) {
+        const target = gutterResizeTarget(gutter);
+        if (!target) {
           return;
         }
         down.preventDefault();
         down.stopPropagation();
-        const splitId = gutter.path[gutter.path.length - 1];
         const vertical = gutter.axis === 'col';
         const start = vertical ? down.clientY : down.clientX;
         const box = this._boxes.get(groupKey(gutter.path));
@@ -1208,14 +1193,11 @@ export class MosaicGrid {
         const move = (moveEvent: PointerEvent) => {
           const delta =
             (vertical ? moveEvent.clientY : moveEvent.clientX) - start;
-          const fraction = Math.max(
-            0.05,
-            Math.min(0.95, 0.5 + delta / Math.max(1, extent))
-          );
-          this.host.resizeSplit?.(
-            splitId,
-            [gutter.index - 1, gutter.index],
-            fraction
+          const share = 0.5 + delta / Math.max(1, extent);
+          this.host.resizeSplit(
+            target.splitId,
+            target.refs,
+            Math.max(POINTER_MIN_SHARE, Math.min(POINTER_MAX_SHARE, share))
           );
         };
         const up = () => {
@@ -1611,6 +1593,45 @@ export class MosaicGrid {
 
 function gutterKey(gutter: IGutter): string {
   return `${groupKey(gutter.path)}#${gutter.index}`;
+}
+
+/** Keyboard resize sets the seam to a fixed share per arrow press, for now. */
+const KEYBOARD_SHRINK_SHARE = 0.45;
+const KEYBOARD_GROW_SHARE = 0.55;
+/** A pointer drag is clamped so neither side of the seam can collapse. */
+const POINTER_MIN_SHARE = 0.05;
+const POINTER_MAX_SHARE = 0.95;
+
+/** The split a gutter resizes, or null when the gutter is not a versioned seam. */
+function gutterResizeTarget(
+  gutter: IGutter
+): { splitId: string; refs: [number, number] } | null {
+  if (
+    gutter.path[0] !== 'layout' ||
+    gutter.path.length < 2 ||
+    gutter.index <= 0
+  ) {
+    return null;
+  }
+  return {
+    splitId: gutter.path[gutter.path.length - 1],
+    refs: [gutter.index - 1, gutter.index]
+  };
+}
+
+/** Whether an arrow key shrinks or grows the gutter's first side, if at all. */
+function gutterArrowDirection(
+  gutter: IGutter,
+  key: string
+): 'shrink' | 'grow' | null {
+  const [shrink, grow] =
+    gutter.axis === 'col'
+      ? ['ArrowUp', 'ArrowDown']
+      : ['ArrowLeft', 'ArrowRight'];
+  if (key === shrink) {
+    return 'shrink';
+  }
+  return key === grow ? 'grow' : null;
 }
 
 function collect(node: MosaicNode, out: number[] = []): number[] {
