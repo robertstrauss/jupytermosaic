@@ -120,14 +120,11 @@ export function createLayoutId(prefix = 'layout'): string {
   return `${prefix}-${Date.now().toString(36)}-${generatedId.toString(36)}`;
 }
 
-function clone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
-}
-
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+/** Validate and copy a layout read from JSON notebook metadata. */
 export function validateLayoutDocument(raw: unknown): LayoutValidation {
   if (!isObject(raw)) {
     return {
@@ -256,7 +253,10 @@ export function validateLayoutDocument(raw: unknown): LayoutValidation {
     return { ok: false, reason: 'malformed', detail: 'Malformed layout tree.' };
   }
 
-  return { ok: true, document: clone(raw as unknown as IMosaicLayoutDocument) };
+  return {
+    ok: true,
+    document: structuredClone(raw as unknown as IMosaicLayoutDocument)
+  };
 }
 
 export function collectLayoutCellIds(root: LayoutNode | null): string[] {
@@ -655,7 +655,7 @@ export function applyLayoutIntent(
     if (!layout.root) {
       return { kind: 'rejected', layout, reason: 'Empty layout.' };
     }
-    const result = clone(layout);
+    const result = structuredClone(layout);
     const split = findLayoutGroup(result.root, intent.splitId);
     if (!split || split.kind !== 'split') {
       return { kind: 'rejected', layout, reason: 'Split is missing.' };
