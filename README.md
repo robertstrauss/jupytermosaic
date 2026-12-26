@@ -114,9 +114,10 @@ in the layout does not change its execution order.
   them. Code-cell tabs show their execution prompt (`[ ]` before running); other
   tabs identify Markdown or Raw cells.
 - Navigate tab strips with Left/Right, Home/End, and Enter/Space. Resize splits
-  with the separator by pointer or keyboard; each arrow-key press adjusts the
-  current share of the first (left or top) pane by five percentage points.
-  Left/Up shrinks that pane; Right/Down grows it.
+  with the separator by pointer or keyboard. Each arrow-key press changes the
+  current size by five percentage points, relative to the split's current
+  position rather than a fixed ratio. Right/Down grows the first (left or top)
+  pane and shrinks the second; Left/Up does the reverse.
 - Run **Maximize Cell** to focus on the active cell; use **Restore Layout** to
   return to the docked view. Maximizing is temporary and local to the open
   notebook panel.
