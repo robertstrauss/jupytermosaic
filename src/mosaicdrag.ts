@@ -21,6 +21,7 @@ import {
   sideFrom
 } from './MosaicTree';
 import { PATH_KEY, mosaicOf } from './MosaicNotebook';
+import type { LayoutDestination } from './LayoutModel';
 
 const DROP_TARGET_CLASS = 'jp-mod-dropTarget';
 const JUPYTER_CELL_CLASS = 'jp-Cell';
@@ -50,10 +51,31 @@ type DropTarget =
   | { kind: 'cell'; index: number; side: DropSide }
   | { kind: 'gutter'; gutter: IGutter };
 
+type CellLayoutDestination = Extract<
+  LayoutDestination,
+  { kind: 'center' | 'edge' }
+> & {
+  target: { kind: 'cell'; cellId: string };
+};
+
 export function installMosaicDrag(notebook: Notebook): void {
   const anyNb = notebook as any;
   anyNb._evtDrop = (event: Drag.Event) => mosaicDrop(notebook, event);
   anyNb._evtDragOver = (event: Drag.Event) => mosaicDragOver(notebook, event);
+  anyNb._evtDragLeave = (event: Drag.Event) => {
+    if (!event.mimeData.hasData(JUPYTER_CELL_MIME)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (
+      !(event.relatedTarget instanceof Node) ||
+      !notebook.node.contains(event.relatedTarget)
+    ) {
+      clearDropTargets(notebook);
+      setDragIndicator(null);
+    }
+  };
 }
 
 /** Path metadata for a cell, defaulting to the notebook root. */
@@ -66,23 +88,74 @@ function setPath(cell: Cell, path: string[]): void {
   cell.model.setMetadata(PATH_KEY, path);
 }
 
+function layoutDestination(
+  notebook: Notebook,
+  hit: DropTarget,
+  x: number,
+  y: number
+): CellLayoutDestination | null {
+  if (hit.kind === 'gutter') {
+    const leading = hit.gutter.cellAfter >= 0;
+    const target =
+      notebook.widgets[leading ? hit.gutter.cellAfter : hit.gutter.cellBefore];
+    if (!target) {
+      return null;
+    }
+    const vertical = hit.gutter.axis === 'col';
+    return {
+      kind: 'edge',
+      target: { kind: 'cell', cellId: target.model.id },
+      side: leading
+        ? vertical
+          ? 'top'
+          : 'left'
+        : vertical
+          ? 'bottom'
+          : 'right'
+    };
+  }
+  const target = notebook.widgets[hit.index];
+  if (!target) {
+    return null;
+  }
+  const rect = target.node.getBoundingClientRect();
+  const inCenter =
+    x > rect.left + rect.width * 0.25 &&
+    x < rect.right - rect.width * 0.25 &&
+    y > rect.top + rect.height * 0.25 &&
+    y < rect.bottom - rect.height * 0.25;
+  return inCenter
+    ? { kind: 'center', target: { kind: 'cell', cellId: target.model.id } }
+    : {
+        kind: 'edge',
+        target: { kind: 'cell', cellId: target.model.id },
+        side: hit.side
+      };
+}
+
 export function mosaicDrop(notebook: Notebook, event: Drag.Event): void {
   if (!event.mimeData.hasData(JUPYTER_CELL_MIME)) {
     return;
   }
   event.preventDefault();
   event.stopPropagation();
+  clearDropTargets(notebook);
+  setDragIndicator(null);
   if (event.proposedAction === 'none') {
     event.dropAction = 'none';
     return;
   }
   const mosaic = mosaicOf(notebook);
-  if (!notebook.model || !mosaic || event.source !== notebook) {
+  if (
+    !notebook.model ||
+    !mosaic ||
+    mosaic.layoutUnsupported ||
+    event.source !== notebook
+  ) {
     // Cross-notebook mosaic drops are not supported yet.
+    event.dropAction = 'none';
     return;
   }
-  clearDropTargets(notebook);
-
   const toMove: Cell[] = event.mimeData.getData('internal:cells');
   if (!toMove?.length) {
     event.dropAction = 'none';
@@ -107,6 +180,35 @@ export function mosaicDrop(notebook: Notebook, event: Drag.Event): void {
   if (!hit) {
     // Nothing within reach: leave the cells where they were.
     event.dropAction = 'none';
+    return;
+  }
+
+  // Once mosaic_layout exists, visual moves are pure layout edits and must never
+  // reorder the notebook or patch legacy cell paths.
+  if (mosaic && mosaic.layoutDocument && !mosaic.layoutUnsupported) {
+    // A multi-cell drag is a notebook-range operation.  Stacks that would hold
+    // several cells as one dockable unit are deferred, so for v1 the drop is
+    // rejected rather than reordering notebook cells.
+    if (toMove.length > 1) {
+      event.dropAction = 'none';
+      return;
+    }
+    const destination = layoutDestination(
+      notebook,
+      hit,
+      event.clientX,
+      event.clientY
+    );
+    if (!destination) {
+      event.dropAction = 'none';
+      return;
+    }
+    const result = mosaic.applyLayoutIntent({
+      kind: 'move',
+      source: { kind: 'cell', cellId: toMove[0].model.id },
+      destination
+    });
+    event.dropAction = result.kind === 'changed' ? 'move' : 'none';
     return;
   }
 
@@ -202,28 +304,76 @@ export function mosaicDragOver(notebook: Notebook, event: Drag.Event): void {
   }
   event.preventDefault();
   event.stopPropagation();
-  event.dropAction = event.proposedAction;
-
   clearDropTargets(notebook);
-
   const mosaic = mosaicOf(notebook);
   const hit = hitTest(notebook, event.clientX, event.clientY);
+  const toMove: Cell[] = event.mimeData.getData('internal:cells') ?? [];
+  const last = toMove[toMove.length - 1];
+  const lastIndex = notebook.widgets.indexOf(last);
+  const hasCollapsedChildren =
+    event.source === notebook &&
+    lastIndex >= 0 &&
+    last instanceof MarkdownCell &&
+    last.headingCollapsed &&
+    NotebookActions.findNextParentHeading(last, notebook) > lastIndex + 1;
+  const versioned = !!mosaic?.layoutDocument && !mosaic.layoutUnsupported;
+  const destination =
+    hit && layoutDestination(notebook, hit, event.clientX, event.clientY);
+  if (
+    event.proposedAction === 'none' ||
+    event.source !== notebook ||
+    !notebook.model ||
+    !mosaic ||
+    !!mosaic.layoutUnsupported ||
+    !hit ||
+    !destination ||
+    !toMove.length ||
+    toMove.some(cell => cell.model.id === destination.target.cellId) ||
+    (versioned && (toMove.length > 1 || hasCollapsedChildren))
+  ) {
+    event.dropAction = 'none';
+    setDragIndicator(null);
+    return;
+  }
 
-  if (hit?.kind === 'gutter') {
-    mosaic?.grid.highlightGutter(hit.gutter);
+  event.dropAction = 'move';
+  const side =
+    versioned && destination.kind === 'center'
+      ? 'center'
+      : destination.kind === 'edge'
+        ? destination.side
+        : hit.kind === 'cell'
+          ? hit.side
+          : 'top';
+  setDragIndicator(side);
+  if (hit.kind === 'gutter') {
+    mosaic.grid.highlightGutter(hit.gutter);
   } else {
-    mosaic?.grid.highlightGutter(null);
-    if (hit) {
-      const toMove: Cell[] = event.mimeData.getData('internal:cells') ?? [];
-      const cell = notebook.widgets[hit.index];
-      if (cell && !toMove.includes(cell)) {
-        cell.node.classList.add(DROP_TARGET_CLASS);
-        cell.node.dataset.mosaicDropSide = hit.side;
-      }
-    }
+    const cell = notebook.widgets[hit.index];
+    cell.node.classList.add(DROP_TARGET_CLASS);
+    cell.node.dataset.mosaicDropSide = side;
   }
 
   autoScroll(notebook, event);
+}
+
+function setDragIndicator(side: DropSide | 'center' | null): void {
+  const image = document.querySelector<HTMLElement>('.lm-mod-drag-image');
+  if (!image) {
+    return;
+  }
+  let indicator = image.querySelector<HTMLElement>('.mosaic-drag-indicator');
+  if (!side) {
+    indicator?.remove();
+    return;
+  }
+  if (!indicator) {
+    indicator = document.createElement('span');
+    indicator.className = 'mosaic-drag-indicator';
+    indicator.setAttribute('aria-hidden', 'true');
+    image.appendChild(indicator);
+  }
+  indicator.dataset.mosaicDropSide = side;
 }
 
 /** Scroll a managed group when the pointer nears its edge mid-drag. */

@@ -271,6 +271,33 @@ const plugin: JupyterFrontEndPlugin<void> = {
       }
     });
 
+    app.commands.addCommand('mosaic:maximize-cell', {
+      label: 'Maximize Cell',
+      caption: 'Show the active cell alone in the Mosaic canvas',
+      isEnabled: isMosaic,
+      execute: () => {
+        const mosaic = active();
+        if (!mosaic) {
+          return;
+        }
+        const panel = tracker.currentWidget;
+        const index = panel?.content.activeCellIndex;
+        if (index !== undefined) {
+          const cell = panel!.content.widgets[index];
+          if (cell) {
+            mosaic.maximizeCell(cell.model.id);
+          }
+        }
+      }
+    });
+
+    app.commands.addCommand('mosaic:restore-layout', {
+      label: 'Restore Layout',
+      caption: 'Return from maximize or linear view to the docked layout',
+      isEnabled: isMosaic,
+      execute: () => active()?.restoreLayout()
+    });
+
     app.commands.addCommand('mosaic-notebook:create-new', {
       label: args =>
         `Mosaic ${

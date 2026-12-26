@@ -18,7 +18,8 @@ import {
   rowFloors,
   sideFrom,
   solve,
-  subdividePath
+  subdividePath,
+  projectRootToCell
 } from '../MosaicTree';
 
 const noState = (): IGroupState => ({});
@@ -80,6 +81,16 @@ describe('buildTree', () => {
     const a = findGroup(tree([['a']]), ['a'])!;
     expect(a.mode).toBe('flow');
     expect(a.size).toBe(DEFAULT_SCROLL_SIZE);
+  });
+});
+
+describe('projectRootToCell', () => {
+  it('projects one cell without changing the saved root', () => {
+    const root = tree([['row'], [], ['row']]);
+    const projected = projectRootToCell(root, 1);
+
+    expect(collectCells(projected)).toEqual([1]);
+    expect(collectCells(root)).toEqual([0, 1, 2]);
   });
 });
 
@@ -156,6 +167,24 @@ describe('solve', () => {
     const s = solve(root);
     expect(weightsOf(s)[0]).toBeCloseTo(0.75, 10);
     expect(weightsOf(s)[1]).toBeCloseTo(0.25, 10);
+  });
+
+  it('uses versioned weights for vertical splits while keeping legacy sizing natural', () => {
+    const root = buildTree(
+      [
+        ['row', 'vertical'],
+        ['row', 'vertical']
+      ],
+      index => (index === 0 ? 3 : 1),
+      noState
+    );
+    const heights = () => 100;
+    const weighted = solve(root, heights, true);
+    const legacy = solve(root, heights);
+
+    expect(weighted.rowTracks.map(track => track.weight)).toEqual([0.75, 0.25]);
+    expect(weighted.contentHeight).toBe(400);
+    expect(legacy.rowTracks.map(track => track.weight)).toEqual([0.5, 0.5]);
   });
 
   it('makes a scrolling group opaque to the grid', () => {

@@ -17,6 +17,7 @@
 
 import { fastForwardIcon } from '@jupyterlab/ui-components';
 
+import { resizeShareAtPointer } from './LayoutModel';
 import {
   IGroupNode,
   IGutter,
@@ -48,6 +49,8 @@ export interface IGridHost {
   cellNode(index: number): HTMLElement | null;
   /** Total number of cells in the notebook. */
   cellCount(): number;
+  /** Display label for a cell in a tab. */
+  cellTabLabel(index: number): string;
   /** Fallback height for a cell that has never been measured, in px. */
   estimateHeight(index: number): number;
   /** Request another layout pass (coalesced by the host). */
@@ -56,6 +59,24 @@ export interface IGridHost {
   runGroup(node: IGroupNode): void;
   /** Persist a group state change (this *does* dirty the notebook). */
   saveGroupState(node: IGroupNode, state: Record<string, unknown>): void;
+  /** Record a local tab selection without changing shared layout metadata. */
+  setTabSelection(path: string[], index: number): void;
+  isMaximized(): boolean;
+  restoreLayout(): void;
+  resizeSplit(
+    splitId: string,
+    adjacentRefs: [number, number],
+    fraction: number
+  ): void;
+  splitResizeMetrics(
+    splitId: string,
+    adjacentRefs: [number, number]
+  ): { firstShare: number; pairShare: number } | null;
+  previewSplitResize(
+    splitId: string,
+    adjacentRefs: [number, number],
+    fraction: number | null
+  ): void;
 }
 
 /** A clip rectangle in root-managed-group coordinates. */
@@ -214,20 +235,28 @@ export class MosaicGrid {
     }
     let start = -1;
     let stop = -1;
-    for (const [index, placement] of solution.placements) {
+    const include = (indices: number[], placement: IPlacement) => {
       const y0 = this._rowOffsets[placement.rowStart - 1] ?? 0;
       const y1 =
         this._rowOffsets[placement.rowEnd - 1] ??
         this._rowOffsets[this._rowOffsets.length - 1] ??
         0;
       if (y1 >= top && y0 <= bottom) {
-        if (start < 0 || index < start) {
-          start = index;
-        }
-        if (index > stop) {
-          stop = index;
+        for (const index of indices) {
+          if (start < 0 || index < start) {
+            start = index;
+          }
+          if (index > stop) {
+            stop = index;
+          }
         }
       }
+    };
+    for (const [index, placement] of solution.placements) {
+      include([index], placement);
+    }
+    for (const entry of solution.managed) {
+      include(entry.cells, entry.placement);
     }
     if (start < 0) {
       return null;
@@ -447,13 +476,13 @@ export class MosaicGrid {
       if (!node) {
         continue;
       }
-      const placement = solution.placements.get(index);
+      const managed = solution.managedOwner.get(index);
+      const placement = managed?.placement ?? solution.placements.get(index);
       if (!placement) {
         this._park(node);
         continue;
       }
-      const managed = solution.managedOwner.get(index);
-      this._applyPlacement(node, managed ? managed.placement : placement);
+      this._applyPlacement(node, placement);
       node.classList.toggle('mosaic-managed', !!managed);
       if (!managed) {
         this._reset(node);
@@ -487,6 +516,26 @@ export class MosaicGrid {
     // -- phase 4: chrome ---------------------------------------------------
     this._updateGutters(solution);
     this._updateChrome(solution);
+    this._updateProjectionControl();
+  }
+
+  private _projectionControl: HTMLElement | null = null;
+
+  private _updateProjectionControl(): void {
+    if (this.host.isMaximized()) {
+      if (!this._projectionControl) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'mosaic-restore-layout';
+        button.textContent = 'Restore Layout';
+        button.onclick = () => this.host.restoreLayout();
+        this._overlay.appendChild(button);
+        this._projectionControl = button;
+      }
+      this._projectionControl.style.display = '';
+    } else if (this._projectionControl) {
+      this._projectionControl.style.display = 'none';
+    }
   }
 
   /**
@@ -653,7 +702,19 @@ export class MosaicGrid {
       return node.size;
     }
     if (node.axis === 'col') {
-      return node.children.reduce((sum, c) => sum + this._naturalHeight(c), 0);
+      const total = node.children.reduce(
+        (sum, child) => sum + (child.weight > 0 ? child.weight : 1),
+        0
+      );
+      return node.children.reduce(
+        (height, child) =>
+          Math.max(
+            height,
+            (this._naturalHeight(child) * total) /
+              (child.weight > 0 ? child.weight : 1)
+          ),
+        0
+      );
     }
     return node.children.reduce(
       (max, c) => Math.max(max, this._naturalHeight(c)),
@@ -748,6 +809,29 @@ export class MosaicGrid {
 
   private _tabState = new Map<string, number>();
 
+  private _tabBarHeight(): number {
+    return (
+      parseFloat(
+        getComputedStyle(this.viewport).getPropertyValue(
+          '--mosaic-tab-bar-height'
+        )
+      ) || 24
+    );
+  }
+
+  /** Size automatically sized tab groups from their selected content. */
+  sizeAutomaticTabs(node: MosaicNode): void {
+    if (node.kind === 'cell') {
+      return;
+    }
+    node.children.forEach(child => this.sizeAutomaticTabs(child));
+    if (node.mode === 'tabs' && node.size === 0) {
+      const active = node.children[this._activeTab(node)];
+      node.size =
+        this._tabBarHeight() + (active ? this._naturalHeight(active) : 0);
+    }
+  }
+
   private _activeTab(node: IGroupNode): number {
     const stored = this._tabState.get(groupKey(node.path)) ?? 0;
     return Math.min(Math.max(stored, 0), Math.max(node.children.length - 1, 0));
@@ -755,7 +839,12 @@ export class MosaicGrid {
 
   setActiveTab(path: string[], index: number): void {
     this._tabState.set(groupKey(path), index);
+    this.host.setTabSelection(path, index);
     this.host.requestUpdate();
+  }
+
+  setInitialTab(path: string[], index: number): void {
+    this._tabState.set(groupKey(path), index);
   }
 
   /**
@@ -809,6 +898,8 @@ export class MosaicGrid {
     let originX = x;
     let originY = y;
     let childClip = clip;
+    const tabBarHeight =
+      node.mode === 'tabs' ? Math.min(h, this._tabBarHeight()) : 0;
 
     if (node !== ctx.root.node && node.mode !== 'flow') {
       // A nested managed group: give it its own box, scroll and clip.
@@ -821,7 +912,7 @@ export class MosaicGrid {
       });
       this._nodesByKey.set(key, node);
 
-      const extent = node.axis === 'col' ? h : w;
+      const extent = node.axis === 'col' ? h - tabBarHeight : w;
       const content = this._contentOf(node);
       this._contentExtent.set(key, content);
       const scroll = Math.min(
@@ -838,7 +929,7 @@ export class MosaicGrid {
       childClip = intersect(clip, { x0: x, y0: y, x1: x + w, y1: y + h });
     } else if (node === ctx.root.node) {
       const key = groupKey(node.path);
-      const extent = node.axis === 'col' ? h : w;
+      const extent = node.axis === 'col' ? h - tabBarHeight : w;
       const content = this._contentOf(node);
       this._contentExtent.set(key, content);
       const scroll = Math.min(
@@ -851,6 +942,17 @@ export class MosaicGrid {
       } else {
         originX -= scroll;
       }
+    }
+
+    if (tabBarHeight) {
+      originY += tabBarHeight;
+      h -= tabBarHeight;
+      childClip = intersect(childClip, {
+        x0: x,
+        y0: y + tabBarHeight,
+        x1: x + w,
+        y1: y + tabBarHeight + h
+      });
     }
 
     const managed = node.mode !== 'flow';
@@ -1064,10 +1166,86 @@ export class MosaicGrid {
       }
       const r = this.gutterRect(gutter);
       el.dataset.mosaicAxis = gutter.axis;
+      el.setAttribute('role', 'separator');
+      el.tabIndex = 0;
+      el.setAttribute(
+        'aria-orientation',
+        gutter.axis === 'col' ? 'horizontal' : 'vertical'
+      );
+      el.onkeydown = (key: KeyboardEvent) => {
+        const target = gutterResizeTarget(gutter);
+        const direction = target ? gutterArrowDirection(gutter, key.key) : null;
+        const metrics = target
+          ? this.host.splitResizeMetrics(target.splitId, target.refs)
+          : null;
+        if (!target || !direction || !metrics) {
+          return;
+        }
+        key.preventDefault();
+        this.host.resizeSplit(
+          target.splitId,
+          target.refs,
+          resizeShareAtPointer(
+            metrics.firstShare,
+            1,
+            direction === 'shrink'
+              ? -KEYBOARD_RESIZE_STEP
+              : KEYBOARD_RESIZE_STEP,
+            1
+          )
+        );
+      };
       el.classList.toggle('mosaic-gutter-seam', gutter.between);
       el.style.transform = `translate(${r.x0}px, ${r.y0}px)`;
       el.style.width = `${Math.max(0, r.x1 - r.x0)}px`;
       el.style.height = `${Math.max(0, r.y1 - r.y0)}px`;
+      el.onpointerdown = (down: PointerEvent) => {
+        const target = gutterResizeTarget(gutter);
+        if (!target) {
+          return;
+        }
+        const vertical = gutter.axis === 'col';
+        const start = vertical ? down.clientY : down.clientX;
+        const box = this._boxes.get(groupKey(gutter.path));
+        const metrics = this.host.splitResizeMetrics(
+          target.splitId,
+          target.refs
+        );
+        if (!box || !metrics) {
+          return;
+        }
+        down.preventDefault();
+        down.stopPropagation();
+        const extent = vertical ? box.h : box.w;
+        let fraction = metrics.firstShare;
+        let moved = false;
+        const move = (moveEvent: PointerEvent) => {
+          const delta =
+            (vertical ? moveEvent.clientY : moveEvent.clientX) - start;
+          fraction = resizeShareAtPointer(
+            metrics.firstShare,
+            metrics.pairShare,
+            delta,
+            extent
+          );
+          moved = true;
+          this.host.previewSplitResize(target.splitId, target.refs, fraction);
+        };
+        const finish = (commit: boolean) => {
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', cancel);
+          this.host.previewSplitResize(target.splitId, target.refs, null);
+          if (commit && moved) {
+            this.host.resizeSplit(target.splitId, target.refs, fraction);
+          }
+        };
+        const up = () => finish(true);
+        const cancel = () => finish(false);
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', cancel);
+      };
     }
 
     for (const [key, el] of [...this._gutterNodes]) {
@@ -1094,7 +1272,7 @@ export class MosaicGrid {
       seen.add(key);
       let frame = this._chrome.get(key);
       if (!frame) {
-        frame = this._createFrame(node);
+        frame = this._createFrame(key);
         this._chrome.set(key, frame);
         this._overlay.appendChild(frame);
       }
@@ -1116,7 +1294,7 @@ export class MosaicGrid {
     }
   }
 
-  private _createFrame(node: IGroupNode): HTMLElement {
+  private _createFrame(key: string): HTMLElement {
     const frame = document.createElement('div');
     frame.className = 'mosaic-frame';
 
@@ -1128,7 +1306,13 @@ export class MosaicGrid {
     // no element of its own.
     run.dataset.mosaicTip = 'Execute Entire Subdivision';
     run.appendChild(fastForwardIcon.element({ tag: 'span' }));
-    run.onclick = () => this.host.runGroup(node);
+    // Resolve at click time: the frame can outlive the node it was built from.
+    run.onclick = () => {
+      const current = this._nodesByKey.get(key);
+      if (current) {
+        this.host.runGroup(current);
+      }
+    };
     frame.appendChild(run);
 
     const bar = document.createElement('div');
@@ -1142,17 +1326,18 @@ export class MosaicGrid {
     tabs.className = 'mosaic-frame-tabs';
     frame.appendChild(tabs);
 
-    this._wireThumb(thumb, node);
+    this._wireThumb(thumb, key);
     return frame;
   }
 
-  private _wireThumb(thumb: HTMLElement, node: IGroupNode): void {
+  private _wireThumb(thumb: HTMLElement, key: string): void {
     thumb.addEventListener('pointerdown', (down: PointerEvent) => {
       down.preventDefault();
       down.stopPropagation();
-      const key = groupKey(node.path);
+      // Resolve at press time: the axis can change on a later rebuild.
+      const node = this._nodesByKey.get(key);
       const box = this._boxes.get(key);
-      if (!box) {
+      if (!node || !box) {
         return;
       }
       const vertical = node.axis === 'col';
@@ -1232,14 +1417,41 @@ export class MosaicGrid {
     }
     bar.style.display = '';
     const active = this._activeTab(node);
+    bar.setAttribute('role', 'tablist');
+    bar.setAttribute('aria-label', 'Cell tabs');
     const tabs = node.children.map((child, i) => {
       const tab = document.createElement('div');
       tab.className = 'mosaic-tab' + (i === active ? ' mosaic-tab-active' : '');
+      tab.setAttribute('role', 'tab');
+      tab.tabIndex = i === active ? 0 : -1;
+      tab.setAttribute('aria-selected', i === active ? 'true' : 'false');
       tab.textContent =
         child.kind === 'cell'
-          ? `Cell ${child.index + 1}`
+          ? this.host.cellTabLabel(child.index)
           : `${child.children.length} items`;
       tab.onclick = () => this.setActiveTab(node.path, i);
+      tab.onkeydown = (event: KeyboardEvent) => {
+        let next = i;
+        if (event.key === 'ArrowLeft') {
+          next = (i - 1 + tabs.length) % tabs.length;
+        } else if (event.key === 'ArrowRight') {
+          next = (i + 1) % tabs.length;
+        } else if (event.key === 'Home') {
+          next = 0;
+        } else if (event.key === 'End') {
+          next = tabs.length - 1;
+        } else if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          this.setActiveTab(node.path, i);
+          return;
+        } else {
+          return;
+        }
+        event.preventDefault();
+        this.setActiveTab(node.path, next);
+        const nextTab = bar.querySelectorAll<HTMLElement>('[role="tab"]')[next];
+        nextTab?.focus();
+      };
       return tab;
     });
     bar.replaceChildren(...tabs);
@@ -1425,6 +1637,40 @@ export class MosaicGrid {
 
 function gutterKey(gutter: IGutter): string {
   return `${groupKey(gutter.path)}#${gutter.index}`;
+}
+
+/** Each arrow press changes the first child's share by five percentage points. */
+const KEYBOARD_RESIZE_STEP = 0.05;
+/** The split a gutter resizes, or null when the gutter is not a versioned seam. */
+function gutterResizeTarget(
+  gutter: IGutter
+): { splitId: string; refs: [number, number] } | null {
+  if (
+    gutter.path[0] !== 'layout' ||
+    gutter.path.length < 2 ||
+    gutter.index <= 0
+  ) {
+    return null;
+  }
+  return {
+    splitId: gutter.path[gutter.path.length - 1],
+    refs: [gutter.index - 1, gutter.index]
+  };
+}
+
+/** Whether an arrow key shrinks or grows the gutter's first side, if at all. */
+function gutterArrowDirection(
+  gutter: IGutter,
+  key: string
+): 'shrink' | 'grow' | null {
+  const [shrink, grow] =
+    gutter.axis === 'col'
+      ? ['ArrowUp', 'ArrowDown']
+      : ['ArrowLeft', 'ArrowRight'];
+  if (key === shrink) {
+    return 'shrink';
+  }
+  return key === grow ? 'grow' : null;
 }
 
 function collect(node: MosaicNode, out: number[] = []): number[] {

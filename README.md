@@ -101,6 +101,41 @@ When a column is inside a row, the column is executed entirely before continuing
 
 This execution order is also how the cells are linearized when the notebook is opened without the Jupyter Mosaic extension.
 
+### Dockable tabs and splits
+
+Mosaic layouts can now combine tab groups with nested horizontal and vertical
+splits. This visual layout is separate from notebook cell order: moving a cell
+in the layout does not change its execution order.
+
+- Drag a cell onto the center of a group to add or reorder a tab. Drag it to a
+  group's edge to create a left, right, top, or bottom split. The drop preview
+  indicates whether the cell will become a tab or create a split.
+- Drag cells between groups to dock them, or onto an existing tab to group
+  them. Code-cell tabs show their execution prompt (`[ ]` before running); other
+  tabs identify Markdown or Raw cells.
+- Navigate tab strips with Left/Right, Home/End, and Enter/Space. Resize splits
+  with the separator by pointer or keyboard. Each arrow-key press changes the
+  current size by five percentage points, relative to the split's current
+  position rather than a fixed ratio. Right/Down grows the first (left or top)
+  pane and shrinks the second; Left/Up does the reverse.
+- Run **Maximize Cell** to focus on the active cell; use **Restore Layout** to
+  return to the docked view. Maximizing is temporary and local to the open
+  notebook panel.
+
+![A selected cell tab in a Mosaic notebook](gallery/dockable-tab-selection.png)
+
+_Select a tab to switch the visible cell or layout group._
+
+The docked arrangement is stored in versioned `mosaic_layout` notebook
+metadata. Existing notebooks without this metadata continue to use their
+current Mosaic layout; the new metadata is written when you first make an
+accepted layout change. Standard Jupyter ignores Mosaic layout metadata and
+continues to show cells in notebook order.
+
+If `mosaic_layout` is malformed or uses an unsupported version, Mosaic
+preserves the metadata and displays the notebook linearly until it is corrected
+or removed. Simultaneous collaborative layout edits are not supported yet.
+
 # New Features - v2.0
 
 - Side-by-side output
@@ -159,6 +194,28 @@ git clone https://github.com/robertstrauss/jupytermosaic.git
 cd jupytermosaic
 pip install -e .
 ```
+
+## Launch a local server to test Jupyter Mosaic manually
+
+From the repository root, create and activate a virtual environment, install
+JupyterLab, then install the JavaScript dependencies and editable Python package:
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install 'jupyterlab>=4.0,<5'
+jlpm install
+python -m pip install -e .
+jupyter labextension list
+jupyter lab --no-browser
+```
+
+The extension should appear in the list as `mosaic` (the Python distribution is
+named `jupyter-mosaic`). Open the local URL printed by JupyterLab in your browser
+and create or open a notebook to try the Mosaic interface. Keep the virtual
+environment activated whenever you start JupyterLab. To rebuild the extension
+automatically while making source changes, run `jlpm watch` from the repository
+root in a second terminal.
 
 <!--
 The equivalent without git:

@@ -26,8 +26,8 @@ module.exports = {
   testRegex: 'src/.*/.*.spec.ts[x]?$',
   transformIgnorePatterns: [`/node_modules/(?!${esModules}).+`],
   // The JupyterLab jest shim touches `window`, and the layout code under test
-  // reads computed styles, so the suite needs a DOM.
-  testEnvironment: 'jsdom',
+  // reads computed styles, so the suite needs a DOM with structuredClone.
+  testEnvironment: '<rootDir>/jest.environment.js',
   // Ignore the built labextension: its package.json collides with ours in haste.
   modulePathIgnorePatterns: ['<rootDir>/mosaic/labextension']
 };
