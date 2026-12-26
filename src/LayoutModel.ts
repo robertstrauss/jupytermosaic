@@ -132,6 +132,15 @@ export function createLayoutId(prefix = 'layout'): string {
   return `${prefix}-${Date.now().toString(36)}-${generatedId.toString(36)}`;
 }
 
+/**
+ * IDs for groups the repair or legacy migration creates. They derive from a
+ * stable key (a cell id or a legacy path) so re-reconciling the same metadata
+ * yields the same IDs, keeping tab selection and group state attached.
+ */
+function stableLayoutId(prefix: string, key: string): string {
+  return `${prefix}-${key}`;
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -421,7 +430,10 @@ function insertNextToCell(
         anchorIndex + (after ? 1 : 0),
         0,
         ...additions.map(content => ({
-          id: createLayoutId('tab'),
+          id: stableLayoutId(
+            'tab',
+            content.kind === 'cell' ? content.cellId : createLayoutId()
+          ),
           content
         }))
       );
@@ -450,12 +462,16 @@ function insertMissingRun(
   additions: readonly LayoutNode[],
   after: boolean
 ): LayoutNode {
+  // Additions are always cells, and each run starts at a cell that is new to the tree.
+  const runKey = additions
+    .map(node => (node.kind === 'cell' ? node.cellId : ''))
+    .join('+');
   if (!root) {
     return additions.length === 1
       ? additions[0]
       : {
           kind: 'split',
-          id: createLayoutId('split'),
+          id: stableLayoutId('split', runKey),
           axis: 'vertical',
           children: additions.map(node => ({ weight: 1, node }))
         };
@@ -469,7 +485,7 @@ function insertMissingRun(
   const children = additions.map(node => ({ weight: 1, node }));
   return {
     kind: 'split',
-    id: createLayoutId('split'),
+    id: stableLayoutId('split', runKey),
     axis: 'vertical',
     children: after
       ? [{ weight: 1, node: root }, ...children]
@@ -554,7 +570,8 @@ export function reconcileLayout(
  * The arrangement is kept, not flattened: a 'col' group becomes a vertical
  * split, a 'row' group a horizontal one, and a 'tabs' group a tab strip whose
  * default is the group's saved active tab. A 'scroll' group has no v1
- * equivalent and is read as a plain split.
+ * equivalent, so the whole migration is refused (returns null) and the notebook
+ * stays on the legacy renderer.
  */
 export function migrateLegacyTree(
   root: IGroupNode,
@@ -568,6 +585,8 @@ export function migrateLegacyTree(
     return null;
   }
 
+  // Keyed by legacy path so that recomputing the migration yields the same IDs.
+  const pathKey = (path: readonly string[]) => JSON.stringify(path);
   const convert = (node: MosaicNode): LayoutNode | null => {
     if (node.kind === 'cell') {
       const cellId = cellIds[node.index];
@@ -587,8 +606,8 @@ export function migrateLegacyTree(
       return converted[0].node;
     }
     if (node.mode === 'tabs') {
-      const tabs: ILayoutTab[] = converted.map(entry => ({
-        id: createLayoutId('tab'),
+      const tabs: ILayoutTab[] = converted.map((entry, i) => ({
+        id: stableLayoutId('tab', pathKey([...node.path, String(i)])),
         content: entry.node
       }));
       const active = activeTabOf(node.path);
@@ -598,14 +617,14 @@ export function migrateLegacyTree(
           : 0;
       return {
         kind: 'tabs',
-        id: createLayoutId('tabs'),
+        id: stableLayoutId('tabs', pathKey(node.path)),
         tabs,
         defaultTabId: tabs[index].id
       };
     }
     return {
       kind: 'split',
-      id: createLayoutId('split'),
+      id: stableLayoutId('split', pathKey(node.path)),
       axis: node.axis === 'row' ? 'horizontal' : 'vertical',
       children: converted
     };

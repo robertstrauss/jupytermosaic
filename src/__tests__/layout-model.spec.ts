@@ -114,6 +114,40 @@ describe('versioned layout model', () => {
     expect(repeated).toEqual(reconciled);
   });
 
+  it('gives independent reconciliations of the same metadata the same IDs', () => {
+    const original: IMosaicLayoutDocument = {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'split-a',
+        axis: 'horizontal',
+        children: [{ weight: 1, node: cell('a') }]
+      }
+    };
+    expect(reconcileLayout(original, ['a', 'b', 'c'])).toEqual(
+      reconcileLayout(original, ['a', 'b', 'c'])
+    );
+  });
+
+  it('restores a deleted cell into its saved slot when reconciled from the shared document', () => {
+    const shared: IMosaicLayoutDocument = {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'split-a',
+        axis: 'horizontal',
+        children: [
+          { weight: 1, node: cell('a') },
+          { weight: 1, node: cell('b') },
+          { weight: 1, node: cell('c') }
+        ]
+      }
+    };
+    reconcileLayout(shared, ['a', 'c']);
+    const restored = reconcileLayout(shared, ['a', 'b', 'c']);
+    expect(collectLayoutCellIds(restored.root!)).toEqual(['a', 'b', 'c']);
+  });
+
   it('inserts missing cell runs by notebook order beside represented cells', () => {
     const original: IMosaicLayoutDocument = {
       version: 1,

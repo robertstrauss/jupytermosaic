@@ -1272,7 +1272,7 @@ export class MosaicGrid {
       seen.add(key);
       let frame = this._chrome.get(key);
       if (!frame) {
-        frame = this._createFrame(node);
+        frame = this._createFrame(key);
         this._chrome.set(key, frame);
         this._overlay.appendChild(frame);
       }
@@ -1294,7 +1294,7 @@ export class MosaicGrid {
     }
   }
 
-  private _createFrame(node: IGroupNode): HTMLElement {
+  private _createFrame(key: string): HTMLElement {
     const frame = document.createElement('div');
     frame.className = 'mosaic-frame';
 
@@ -1306,7 +1306,13 @@ export class MosaicGrid {
     // no element of its own.
     run.dataset.mosaicTip = 'Execute Entire Subdivision';
     run.appendChild(fastForwardIcon.element({ tag: 'span' }));
-    run.onclick = () => this.host.runGroup(node);
+    // Resolve at click time: the frame can outlive the node it was built from.
+    run.onclick = () => {
+      const current = this._nodesByKey.get(key);
+      if (current) {
+        this.host.runGroup(current);
+      }
+    };
     frame.appendChild(run);
 
     const bar = document.createElement('div');
@@ -1320,17 +1326,18 @@ export class MosaicGrid {
     tabs.className = 'mosaic-frame-tabs';
     frame.appendChild(tabs);
 
-    this._wireThumb(thumb, node);
+    this._wireThumb(thumb, key);
     return frame;
   }
 
-  private _wireThumb(thumb: HTMLElement, node: IGroupNode): void {
+  private _wireThumb(thumb: HTMLElement, key: string): void {
     thumb.addEventListener('pointerdown', (down: PointerEvent) => {
       down.preventDefault();
       down.stopPropagation();
-      const key = groupKey(node.path);
+      // Resolve at press time: the axis can change on a later rebuild.
+      const node = this._nodesByKey.get(key);
       const box = this._boxes.get(key);
-      if (!box) {
+      if (!node || !box) {
         return;
       }
       const vertical = node.axis === 'col';

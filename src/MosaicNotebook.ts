@@ -227,6 +227,15 @@ export class MosaicNotebook implements IGridHost {
       };
     }
     const sharedLayout = this.notebook.model?.getMetadata(MOSAIC_LAYOUT_KEY);
+    if (this.notebook.model?.collaborative) {
+      // Layout writes are whole-document replacements; two writers would
+      // silently overwrite each other. Keep collaborative notebooks read-only.
+      return {
+        kind: 'rejected',
+        layout: this._layoutDocument,
+        reason: 'Layout editing is disabled in collaborative notebooks.'
+      };
+    }
     if (sharedLayout !== undefined) {
       let current: string;
       try {
@@ -247,7 +256,14 @@ export class MosaicNotebook implements IGridHost {
       }
     }
     const live = this.liveCellIds();
-    const base = reconcileLayout(this._layoutDocument, live);
+    // Base the edit on the shared document, not the local copy, which may have
+    // already dropped cells deleted in this session.
+    const sharedValidation =
+      sharedLayout !== undefined ? validateLayoutDocument(sharedLayout) : null;
+    const base = reconcileLayout(
+      sharedValidation?.ok ? sharedValidation.document : this._layoutDocument,
+      live
+    );
     const result = applyLayoutIntent(base, intent);
     if (result.kind !== 'changed' || !this.notebook.model) {
       return result;
@@ -402,7 +418,7 @@ export class MosaicNotebook implements IGridHost {
   runGroup(node: IGroupNode): void {
     const panel = this.notebook.parent as NotebookPanel | null;
     const context = panel?.sessionContext;
-    for (const index of collectCells(node)) {
+    for (const index of collectCells(node).sort((a, b) => a - b)) {
       const cell = this.notebook.widgets[index];
       if (cell instanceof CodeCell && context) {
         void CodeCell.execute(cell, context);
@@ -712,8 +728,6 @@ export class MosaicNotebook implements IGridHost {
     // silently overwritten.
     const rawLayout = model.getMetadata(MOSAIC_LAYOUT_KEY);
     const snapshot = rawLayout === undefined ? null : JSON.stringify(rawLayout);
-    const reuseReconciledLayout =
-      rawLayout !== undefined && snapshot === this._sharedSnapshot;
     this._sharedSnapshot = snapshot;
     if (
       this._viewState.projection?.kind === 'maximize' &&
@@ -733,10 +747,11 @@ export class MosaicNotebook implements IGridHost {
         return;
       }
       this._layoutUnsupported = null;
+      // Always reconcile from the shared document, never from the last
+      // reconciled copy: that copy has already lost cells deleted in this
+      // session, so undoing a deletion would drop the cell's saved slot.
       this._layoutDocument = reconcileLayout(
-        reuseReconciledLayout && this._layoutDocument
-          ? this._layoutDocument
-          : validation.document,
+        validation.document,
         Array.from(indexById.keys())
       );
     } else {
@@ -744,19 +759,18 @@ export class MosaicNotebook implements IGridHost {
         this._layoutUnsupported = null;
         this._layoutDocument = null;
       }
-      if (!this._layoutDocument) {
-        // Legacy migration is read-only until the first accepted structural edit.
-        // It follows the saved paths and group state, so the arrangement the user
-        // sees is the one the first edit starts from.
-        this._layoutDocument = migrateLegacyLayout(
-          Array.from(indexById.keys()),
-          cells.map(c => this.pathOf(c.model)),
-          cells.map(
-            (_, i) => Number(cells[i]?.model.getMetadata(WEIGHT_KEY)) || 1
-          ),
-          path => this.groupState(path)
-        );
-      }
+      // Legacy migration is read-only until the first accepted structural edit.
+      // It follows the saved paths and group state, so the arrangement the user
+      // sees is the one the first edit starts from. It is recomputed on every
+      // pass, which is cheap and keeps it in step with the legacy metadata.
+      this._layoutDocument = migrateLegacyLayout(
+        Array.from(indexById.keys()),
+        cells.map(c => this.pathOf(c.model)),
+        cells.map(
+          (_, i) => Number(cells[i]?.model.getMetadata(WEIGHT_KEY)) || 1
+        ),
+        path => this.groupState(path)
+      );
     }
 
     // Windowing rebuilds a cell's contents whenever it comes back into view,
@@ -793,12 +807,6 @@ export class MosaicNotebook implements IGridHost {
         state
       );
       collapse(root);
-    }
-    if (this._viewState.projection?.kind === 'maximize') {
-      const index = indexById.get(this._viewState.projection.cellId);
-      if (index !== undefined) {
-        root = projectRootToCell(root, index);
-      }
     }
     if (rawLayout !== undefined && this._layoutDocument?.root) {
       const seedTabs = (node: LayoutNode, parentPath: string[]): void => {
@@ -843,6 +851,15 @@ export class MosaicNotebook implements IGridHost {
         weight,
         state
       );
+    }
+
+    // Maximize is a view projection, so it is applied only after the repair
+    // has been written back from the unprojected tree.
+    if (this._viewState.projection?.kind === 'maximize') {
+      const index = indexById.get(this._viewState.projection.cellId);
+      if (index !== undefined) {
+        root = projectRootToCell(root, index);
+      }
     }
 
     // A panel too narrow for the layout's own minimum widths would otherwise
