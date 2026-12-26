@@ -101,30 +101,38 @@ When a column is inside a row, the column is executed entirely before continuing
 
 This execution order is also how the cells are linearized when the notebook is opened without the Jupyter Mosaic extension.
 
-### Proposed: tabs and docking
+### Dockable tabs and splits
 
-The versioned `mosaic_layout` notebook metadata is now the visual source of
-truth for supported layouts. Tab groups, center and edge docking, nested
-tab/split moves, split weights, local tab selection, maximize/restore, and
-metadata reconciliation separate the visual arrangement from notebook execution
-order. Dragging a visual tile never calls `Notebook.moveCell`.
+Mosaic layouts can now combine tab groups with nested horizontal and vertical
+splits. This visual layout is separate from notebook cell order: moving a cell
+in the layout does not change its execution order.
 
-- Drag a cell to a tab group's center to add/reorder it.
-- Drag to a group edge to create a left/right or top/bottom split.
-- The drag badge shows the target side, or a plus for a tab. Code-cell tabs
-  display their execution prompts, including `[ ]` before execution.
-- Use Left/Right, Home/End, Enter/Space on tab strips.
-- Use the **Maximize Cell** and **Restore Layout** commands for transient
-  panel-local inspection.
-- Use the Resize separator with pointer or arrow keys. Arrow keys currently set
-  the split to a fixed 45/55 share per press rather than stepping it.
+- Drag a cell onto the center of a group to add or reorder a tab. Drag it to a
+  group's edge to create a left, right, top, or bottom split. The drop preview
+  indicates whether the cell will become a tab or create a split.
+- Drag cells between groups to dock them, or onto an existing tab to group
+  them. Code-cell tabs show their execution prompt (`[ ]` before running); other
+  tabs identify Markdown or Raw cells.
+- Navigate tab strips with Left/Right, Home/End, and Enter/Space. Resize splits
+  with the separator by pointer or keyboard; each arrow-key press sets the
+  adjacent panes to a 45/55 share.
+- Run **Maximize Cell** to focus on the active cell; use **Restore Layout** to
+  return to the docked view. Maximizing is temporary and local to the open
+  notebook panel.
 
-Standard Jupyter still ignores `mosaic_layout` and shows the notebook linearly.
-Older Mosaic versions should retain the legacy `mosaic` metadata fallback.
-Unsupported or malformed `mosaic_layout` metadata is preserved and rendered
-linearly; docking stays disabled until that metadata is corrected or removed.
-There is no in-panel reset control yet. Real-time concurrent structural writes
-are not enabled by this first implementation.
+![A selected cell tab in a Mosaic notebook](gallery/dockable-tab-selection.png)
+
+_Select a tab to switch the visible cell or layout group._
+
+The docked arrangement is stored in versioned `mosaic_layout` notebook
+metadata. Existing notebooks without this metadata continue to use their
+current Mosaic layout; the new metadata is written when you first make an
+accepted layout change. Standard Jupyter ignores Mosaic layout metadata and
+continues to show cells in notebook order.
+
+If `mosaic_layout` is malformed or uses an unsupported version, Mosaic
+preserves the metadata and displays the notebook linearly until it is corrected
+or removed. Simultaneous collaborative layout edits are not supported yet.
 
 # New Features - v2.0
 
