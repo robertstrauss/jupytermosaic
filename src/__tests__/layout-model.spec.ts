@@ -1,5 +1,6 @@
 import {
   applyLayoutIntent,
+  collectLayoutCellIds,
   findLayoutGroup,
   migrateLegacyLayout,
   normalizeLayoutDocument,
@@ -90,7 +91,50 @@ describe('versioned layout model', () => {
     };
     const reconciled = reconcileLayout(original, ['b', 'c']);
     expect(validateLayoutDocument(reconciled).ok).toBe(true);
-    expect(reconciled.root?.kind).toBe('split');
+    expect(reconciled.root?.kind).toBe('tabs');
+    if (reconciled.root?.kind !== 'tabs') {
+      throw new Error('expected the new cell to join its tab group');
+    }
+    expect(collectLayoutCellIds(reconciled.root)).toEqual(['b', 'c']);
+  });
+
+  it('inserts missing cell runs by notebook order beside represented cells', () => {
+    const original: IMosaicLayoutDocument = {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'split-a',
+        axis: 'horizontal',
+        children: [
+          { weight: 3, node: cell('a') },
+          { weight: 1, node: cell('c') }
+        ]
+      }
+    };
+
+    const between = reconcileLayout(original, ['a', 'b', 'b2', 'c']);
+    if (between.root?.kind !== 'split') {
+      throw new Error('expected missing cells to stay in the split');
+    }
+    expect(
+      between.root.children.map(child =>
+        child.node.kind === 'cell' ? child.node.cellId : ''
+      )
+    ).toEqual(['a', 'b', 'b2', 'c']);
+    expect(between.root.children.map(child => child.weight)).toEqual([
+      3, 3, 3, 1
+    ]);
+
+    const before = reconcileLayout(original, ['new', 'a', 'c']);
+    if (before.root?.kind !== 'split') {
+      throw new Error('expected the new first cell to stay in the split');
+    }
+    expect(
+      before.root.children.map(child =>
+        child.node.kind === 'cell' ? child.node.cellId : ''
+      )
+    ).toEqual(['new', 'a', 'c']);
+    expect(before.root.children.map(child => child.weight)).toEqual([3, 3, 1]);
   });
 
   it('migrates a legacy notebook to a stable-id v1 document', () => {

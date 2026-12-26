@@ -357,7 +357,8 @@ function totalWeight(children: MosaicNode[]): number {
  */
 export function solve(
   root: IGroupNode,
-  cellHeight?: (index: number) => number
+  cellHeight?: (index: number) => number,
+  useVerticalSplitWeights = false
 ): ISolution {
   /**
    * The height a node wants, in px, from the heights its cells measured.
@@ -381,9 +382,37 @@ export function solve(
       return Math.max(node.size, 1);
     }
     if (node.axis === 'col') {
-      return node.children.reduce((sum, c) => sum + naturalHeight(c), 0);
+      return columnHeights(node).reduce((sum, height) => sum + height, 0);
     }
     return node.children.reduce((max, c) => Math.max(max, naturalHeight(c)), 0);
+  };
+
+  const columnHeights = (node: IGroupNode): number[] => {
+    const minimums = node.children.map(naturalHeight);
+    if (!useVerticalSplitWeights || node.children.length === 0) {
+      return minimums;
+    }
+
+    const weights = node.children.map(child =>
+      child.weight > 0 ? child.weight : 1
+    );
+    const activeWeight = weights.reduce(
+      (sum, weight, i) => sum + (minimums[i] > 0 ? weight : 0),
+      0
+    );
+    if (activeWeight === 0) {
+      return minimums;
+    }
+    const totalHeight = minimums.reduce(
+      (total, height, i) =>
+        height > 0
+          ? Math.max(total, (height * activeWeight) / weights[i])
+          : total,
+      0
+    );
+    return minimums.map((height, i) =>
+      height > 0 ? (totalHeight * weights[i]) / activeWeight : 0
+    );
   };
 
   const xs = new Set<number>([0, 1]);
@@ -465,9 +494,7 @@ export function solve(
     // something has measured them, so the first pass -- and the pure-model
     // tests -- fall back to weights.
     const heights =
-      cellHeight && node.axis === 'col'
-        ? node.children.map(naturalHeight)
-        : null;
+      cellHeight && node.axis === 'col' ? columnHeights(node) : null;
     const total = heights
       ? heights.reduce((sum, h) => sum + h, 0) || 1
       : totalWeight(node.children);

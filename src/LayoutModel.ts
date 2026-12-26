@@ -378,6 +378,105 @@ function pruneNode(
   return kept;
 }
 
+function insertNextToCell(
+  root: LayoutNode,
+  cellId: string,
+  additions: readonly LayoutNode[],
+  after: boolean
+): { root: LayoutNode; inserted: boolean } {
+  if (root.kind === 'split') {
+    const anchorIndex = root.children.findIndex(
+      child => child.node.kind === 'cell' && child.node.cellId === cellId
+    );
+    if (anchorIndex >= 0) {
+      const weight = root.children[anchorIndex].weight;
+      const children = [...root.children];
+      children.splice(
+        anchorIndex + (after ? 1 : 0),
+        0,
+        ...additions.map(node => ({ weight, node }))
+      );
+      return { root: { ...root, children }, inserted: true };
+    }
+    for (let i = 0; i < root.children.length; i++) {
+      const result = insertNextToCell(
+        root.children[i].node,
+        cellId,
+        additions,
+        after
+      );
+      if (result.inserted) {
+        const children = [...root.children];
+        children[i] = { ...children[i], node: result.root };
+        return { root: { ...root, children }, inserted: true };
+      }
+    }
+  } else if (root.kind === 'tabs') {
+    const anchorIndex = root.tabs.findIndex(
+      tab => tab.content.kind === 'cell' && tab.content.cellId === cellId
+    );
+    if (anchorIndex >= 0) {
+      const tabs = [...root.tabs];
+      tabs.splice(
+        anchorIndex + (after ? 1 : 0),
+        0,
+        ...additions.map(content => ({
+          id: createLayoutId('tab'),
+          content
+        }))
+      );
+      return { root: { ...root, tabs }, inserted: true };
+    }
+    for (let i = 0; i < root.tabs.length; i++) {
+      const result = insertNextToCell(
+        root.tabs[i].content,
+        cellId,
+        additions,
+        after
+      );
+      if (result.inserted) {
+        const tabs = [...root.tabs];
+        tabs[i] = { ...tabs[i], content: result.root };
+        return { root: { ...root, tabs }, inserted: true };
+      }
+    }
+  }
+  return { root, inserted: false };
+}
+
+function insertMissingRun(
+  root: LayoutNode | null,
+  anchorCellId: string | undefined,
+  additions: readonly LayoutNode[],
+  after: boolean
+): LayoutNode {
+  if (!root) {
+    return additions.length === 1
+      ? additions[0]
+      : {
+          kind: 'split',
+          id: createLayoutId('split'),
+          axis: 'vertical',
+          children: additions.map(node => ({ weight: 1, node }))
+        };
+  }
+  if (anchorCellId !== undefined) {
+    const result = insertNextToCell(root, anchorCellId, additions, after);
+    if (result.inserted) {
+      return result.root;
+    }
+  }
+  const children = additions.map(node => ({ weight: 1, node }));
+  return {
+    kind: 'split',
+    id: createLayoutId('split'),
+    axis: 'vertical',
+    children: after
+      ? [{ weight: 1, node: root }, ...children]
+      : [...children, { weight: 1, node: root }]
+  };
+}
+
 /** Apply `visit` to the child nodes of a split or tabs group; other nodes are returned as-is. */
 function mapChildNodes(
   node: LayoutNode,
@@ -424,32 +523,26 @@ export function reconcileLayout(
         return true;
       })
     : null;
-  const missing = liveCellIds.filter(cellId => !seen.has(cellId));
-  if (missing.length > 0) {
-    const missingNodes: LayoutNode[] = missing.map(cellId => ({
-      kind: 'cell',
-      cellId
-    }));
-    if (!root) {
-      root =
-        missingNodes.length === 1
-          ? missingNodes[0]
-          : {
-              kind: 'split',
-              id: createLayoutId('split'),
-              axis: 'vertical',
-              children: missingNodes.map(node => ({ weight: 1, node }))
-            };
-    } else {
-      root = {
-        kind: 'split',
-        id: createLayoutId('split'),
-        axis: 'vertical',
-        children: [
-          { weight: 1, node: root },
-          ...missingNodes.map(node => ({ weight: 1, node }))
-        ]
-      };
+  let index = 0;
+  while (index < liveCellIds.length) {
+    if (seen.has(liveCellIds[index])) {
+      index++;
+      continue;
+    }
+    const start = index;
+    while (index < liveCellIds.length && !seen.has(liveCellIds[index])) {
+      index++;
+    }
+    const additions = liveCellIds
+      .slice(start, index)
+      .map(cellId => ({ kind: 'cell' as const, cellId }));
+    const predecessor = start > 0 ? liveCellIds[start - 1] : undefined;
+    const successor =
+      index < liveCellIds.length ? liveCellIds[index] : undefined;
+    const anchor = predecessor ?? successor;
+    root = insertMissingRun(root, anchor, additions, predecessor !== undefined);
+    for (const addition of additions) {
+      seen.add(addition.cellId);
     }
   }
   return normalizeLayoutDocument({ version: 1, root });

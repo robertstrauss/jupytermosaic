@@ -840,7 +840,11 @@ export class MosaicNotebook implements IGridHost {
     if (rawLayout !== undefined) {
       this.grid.sizeAutomaticTabs(root);
     }
-    const solution = solve(root, index => this.grid.cellHeight(index));
+    const solution = solve(
+      root,
+      index => this.grid.cellHeight(index),
+      rawLayout !== undefined
+    );
     this._solution =
       mosaicOptions.collapseWhenNarrow && this.grid.overflowsWidth(solution)
         ? linearSolution(cells.length)

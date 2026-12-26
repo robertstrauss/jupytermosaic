@@ -169,6 +169,24 @@ describe('solve', () => {
     expect(weightsOf(s)[1]).toBeCloseTo(0.25, 10);
   });
 
+  it('uses versioned weights for vertical splits while keeping legacy sizing natural', () => {
+    const root = buildTree(
+      [
+        ['row', 'vertical'],
+        ['row', 'vertical']
+      ],
+      index => (index === 0 ? 3 : 1),
+      noState
+    );
+    const heights = () => 100;
+    const weighted = solve(root, heights, true);
+    const legacy = solve(root, heights);
+
+    expect(weighted.rowTracks.map(track => track.weight)).toEqual([0.75, 0.25]);
+    expect(weighted.contentHeight).toBe(400);
+    expect(legacy.rowTracks.map(track => track.weight)).toEqual([0.5, 0.5]);
+  });
+
   it('makes a scrolling group opaque to the grid', () => {
     // Without the 'scroll' mode this nested column would cut the row band in
     // two; as a managed group it contributes no cuts at all.
