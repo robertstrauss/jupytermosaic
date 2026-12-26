@@ -98,6 +98,22 @@ describe('versioned layout model', () => {
     expect(collectLayoutCellIds(reconciled.root)).toEqual(['b', 'c']);
   });
 
+  it('keeps generated reconciliation IDs stable when reconciling its previous result', () => {
+    const original: IMosaicLayoutDocument = {
+      version: 1,
+      root: {
+        kind: 'tabs',
+        id: 'tabs-a',
+        defaultTabId: 'tab-a',
+        tabs: [{ id: 'tab-a', content: cell('a') }]
+      }
+    };
+    const reconciled = reconcileLayout(original, ['a', 'b']);
+    const repeated = reconcileLayout(reconciled, ['a', 'b']);
+
+    expect(repeated).toEqual(reconciled);
+  });
+
   it('inserts missing cell runs by notebook order beside represented cells', () => {
     const original: IMosaicLayoutDocument = {
       version: 1,

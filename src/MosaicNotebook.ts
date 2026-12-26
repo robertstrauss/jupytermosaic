@@ -711,8 +711,16 @@ export class MosaicNotebook implements IGridHost {
     // malformed metadata is preserved and renders linearly rather than being
     // silently overwritten.
     const rawLayout = model.getMetadata(MOSAIC_LAYOUT_KEY);
-    this._sharedSnapshot =
-      rawLayout === undefined ? null : JSON.stringify(rawLayout);
+    const snapshot = rawLayout === undefined ? null : JSON.stringify(rawLayout);
+    const reuseReconciledLayout =
+      rawLayout !== undefined && snapshot === this._sharedSnapshot;
+    this._sharedSnapshot = snapshot;
+    if (
+      this._viewState.projection?.kind === 'maximize' &&
+      !indexById.has(this._viewState.projection.cellId)
+    ) {
+      delete this._viewState.projection;
+    }
     if (rawLayout !== undefined) {
       const validation = validateLayoutDocument(rawLayout);
       if (!validation.ok) {
@@ -726,21 +734,29 @@ export class MosaicNotebook implements IGridHost {
       }
       this._layoutUnsupported = null;
       this._layoutDocument = reconcileLayout(
-        validation.document,
+        reuseReconciledLayout && this._layoutDocument
+          ? this._layoutDocument
+          : validation.document,
         Array.from(indexById.keys())
       );
-    } else if (!this._layoutDocument) {
-      // Legacy migration is read-only until the first accepted structural edit.
-      // It follows the saved paths and group state, so the arrangement the user
-      // sees is the one the first edit starts from.
-      this._layoutDocument = migrateLegacyLayout(
-        Array.from(indexById.keys()),
-        cells.map(c => this.pathOf(c.model)),
-        cells.map(
-          (_, i) => Number(cells[i]?.model.getMetadata(WEIGHT_KEY)) || 1
-        ),
-        path => this.groupState(path)
-      );
+    } else {
+      if (this._layoutUnsupported) {
+        this._layoutUnsupported = null;
+        this._layoutDocument = null;
+      }
+      if (!this._layoutDocument) {
+        // Legacy migration is read-only until the first accepted structural edit.
+        // It follows the saved paths and group state, so the arrangement the user
+        // sees is the one the first edit starts from.
+        this._layoutDocument = migrateLegacyLayout(
+          Array.from(indexById.keys()),
+          cells.map(c => this.pathOf(c.model)),
+          cells.map(
+            (_, i) => Number(cells[i]?.model.getMetadata(WEIGHT_KEY)) || 1
+          ),
+          path => this.groupState(path)
+        );
+      }
     }
 
     // Windowing rebuilds a cell's contents whenever it comes back into view,
