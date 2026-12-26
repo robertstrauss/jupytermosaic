@@ -17,6 +17,8 @@ describe('versioned layout model', () => {
     expect(resizeShareAtPointer(0.7, 0.5, 0, 200)).toBeCloseTo(0.7);
     expect(resizeShareAtPointer(0.7, 0.5, 20, 200)).toBeCloseTo(0.9);
     expect(resizeShareAtPointer(0.9, 1, 100, 100)).toBe(0.95);
+    expect(resizeShareAtPointer(0.45, 1, 0.05, 1)).toBeCloseTo(0.5);
+    expect(resizeShareAtPointer(0.5, 1, 0.05, 1)).toBeCloseTo(0.55);
   });
 
   it('validates complete cell coverage and rejects duplicate cells', () => {
@@ -388,6 +390,7 @@ describe('versioned layout model', () => {
     // Before itself, and immediately after itself (= before tab-c).
     expect(drop('tab-b').kind).toBe('unchanged');
     expect(drop('tab-c').kind).toBe('unchanged');
+    expect(drop('missing-tab').kind).toBe('rejected');
     // Appending the last tab to the end is also a no-op.
     const last = applyLayoutIntent(layout, {
       kind: 'move',

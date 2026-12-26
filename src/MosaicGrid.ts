@@ -1175,14 +1175,24 @@ export class MosaicGrid {
       el.onkeydown = (key: KeyboardEvent) => {
         const target = gutterResizeTarget(gutter);
         const direction = target ? gutterArrowDirection(gutter, key.key) : null;
-        if (!target || !direction) {
+        const metrics = target
+          ? this.host.splitResizeMetrics(target.splitId, target.refs)
+          : null;
+        if (!target || !direction || !metrics) {
           return;
         }
         key.preventDefault();
         this.host.resizeSplit(
           target.splitId,
           target.refs,
-          direction === 'shrink' ? KEYBOARD_SHRINK_SHARE : KEYBOARD_GROW_SHARE
+          resizeShareAtPointer(
+            metrics.firstShare,
+            1,
+            direction === 'shrink'
+              ? -KEYBOARD_RESIZE_STEP
+              : KEYBOARD_RESIZE_STEP,
+            1
+          )
         );
       };
       el.classList.toggle('mosaic-gutter-seam', gutter.between);
@@ -1622,9 +1632,8 @@ function gutterKey(gutter: IGutter): string {
   return `${groupKey(gutter.path)}#${gutter.index}`;
 }
 
-/** Keyboard resize sets the seam to a fixed share per arrow press, for now. */
-const KEYBOARD_SHRINK_SHARE = 0.45;
-const KEYBOARD_GROW_SHARE = 0.55;
+/** Each arrow press changes the first child's share by five percentage points. */
+const KEYBOARD_RESIZE_STEP = 0.05;
 /** The split a gutter resizes, or null when the gutter is not a versioned seam. */
 function gutterResizeTarget(
   gutter: IGutter

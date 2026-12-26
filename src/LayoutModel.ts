@@ -590,9 +590,10 @@ function isSelfGapDrop(
     return false;
   }
   const from = group.tabs.findIndex(tab => tab.id === source.tabId);
-  const to = destination.beforeTabId
-    ? group.tabs.findIndex(tab => tab.id === destination.beforeTabId)
-    : group.tabs.length;
+  const to =
+    destination.beforeTabId === undefined
+      ? group.tabs.length
+      : group.tabs.findIndex(tab => tab.id === destination.beforeTabId);
   return from >= 0 && (to === from || to === from + 1);
 }
 
@@ -744,25 +745,38 @@ export function applyLayoutIntent(
 
   if (destination.kind === 'gap') {
     let changed = false;
+    let missingBeforeTab = false;
     const insert = (node: LayoutNode): LayoutNode => {
       if (node.kind === 'tabs' && node.id === destination.groupId) {
         changed = true;
         const tabs = [...node.tabs];
+        const index =
+          destination.beforeTabId === undefined
+            ? tabs.length
+            : tabs.findIndex(
+                candidate => candidate.id === destination.beforeTabId
+              );
+        if (index < 0) {
+          missingBeforeTab = true;
+          return node;
+        }
         const tab: ILayoutTab = {
           id: sourceTabId ?? createLayoutId('tab'),
           content: sourceContent
         };
-        const index = destination.beforeTabId
-          ? tabs.findIndex(
-              candidate => candidate.id === destination.beforeTabId
-            )
-          : -1;
-        tabs.splice(index >= 0 ? index : tabs.length, 0, tab);
+        tabs.splice(index, 0, tab);
         return { ...node, tabs };
       }
       return mapChildNodes(node, insert);
     };
     working = insert(working);
+    if (missingBeforeTab) {
+      return {
+        kind: 'rejected',
+        layout,
+        reason: 'Destination tab is missing.'
+      };
+    }
     if (!changed) {
       return {
         kind: 'rejected',
