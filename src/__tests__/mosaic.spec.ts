@@ -18,7 +18,8 @@ import {
   rowFloors,
   sideFrom,
   solve,
-  subdividePath
+  subdividePath,
+  projectRootToCell
 } from '../MosaicTree';
 
 const noState = (): IGroupState => ({});
@@ -80,6 +81,16 @@ describe('buildTree', () => {
     const a = findGroup(tree([['a']]), ['a'])!;
     expect(a.mode).toBe('flow');
     expect(a.size).toBe(DEFAULT_SCROLL_SIZE);
+  });
+});
+
+describe('projectRootToCell', () => {
+  it('projects one cell without changing the saved root', () => {
+    const root = tree([['row'], [], ['row']]);
+    const projected = projectRootToCell(root, 1);
+
+    expect(collectCells(projected)).toEqual([1]);
+    expect(collectCells(root)).toEqual([0, 1, 2]);
   });
 });
 

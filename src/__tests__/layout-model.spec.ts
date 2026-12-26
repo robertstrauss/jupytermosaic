@@ -4,6 +4,7 @@ import {
   migrateLegacyLayout,
   normalizeLayoutDocument,
   reconcileLayout,
+  resizeShareAtPointer,
   validateLayoutDocument,
   type IMosaicLayoutDocument,
   type LayoutNode
@@ -12,6 +13,12 @@ import {
 const cell = (cellId: string): LayoutNode => ({ kind: 'cell', cellId });
 
 describe('versioned layout model', () => {
+  it('resizes from the current share across just the adjacent pair', () => {
+    expect(resizeShareAtPointer(0.7, 0.5, 0, 200)).toBeCloseTo(0.7);
+    expect(resizeShareAtPointer(0.7, 0.5, 20, 200)).toBeCloseTo(0.9);
+    expect(resizeShareAtPointer(0.9, 1, 100, 100)).toBe(0.95);
+  });
+
   it('validates complete cell coverage and rejects duplicate cells', () => {
     const valid: IMosaicLayoutDocument = {
       version: 1,
@@ -86,8 +93,19 @@ describe('versioned layout model', () => {
 
   it('migrates a legacy notebook to a stable-id v1 document', () => {
     const migrated = migrateLegacyLayout(['a', 'b', 'c'], [[], [], []]);
+    if (!migrated) throw new Error('expected a migratable layout');
     expect(migrated.version).toBe(1);
     expect(validateLayoutDocument(migrated).ok).toBe(true);
+  });
+
+  it('leaves legacy scroll groups on the legacy renderer', () => {
+    const migrated = migrateLegacyLayout(
+      ['a', 'b'],
+      [['scroll'], ['scroll']],
+      [],
+      path => (path.join('/') === 'scroll' ? { mode: 'scroll', size: 240 } : {})
+    );
+    expect(migrated).toBeNull();
   });
 
   it('moves a cell into a center tab and reorders tabs backward', () => {
@@ -155,6 +173,7 @@ describe('versioned layout model', () => {
       ['a', 'b', 'c'],
       [[], ['row1'], ['row1']]
     );
+    if (!migrated) throw new Error('expected a migratable layout');
     expect(validateLayoutDocument(migrated).ok).toBe(true);
     const root = migrated.root;
     if (root?.kind !== 'split') throw new Error('expected a split root');
@@ -175,6 +194,7 @@ describe('versioned layout model', () => {
       [],
       path => (path.join('/') === 'tabs1' ? { mode: 'tabs', activeTab: 1 } : {})
     );
+    if (!migrated) throw new Error('expected a migratable layout');
     expect(validateLayoutDocument(migrated).ok).toBe(true);
     const root = migrated.root;
     if (root?.kind !== 'tabs') throw new Error('expected a tab strip');

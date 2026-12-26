@@ -19,6 +19,18 @@ export type LayoutSplitAxis = 'horizontal' | 'vertical';
 /** Smallest share a split child may be resized down to. Keeps every weight positive. */
 const MIN_RESIZE_SHARE = 0.05;
 
+/** Compute a split's first-child share from the pointer's movement. */
+export function resizeShareAtPointer(
+  firstShare: number,
+  pairShare: number,
+  delta: number,
+  extent: number
+): number {
+  const pairExtent = Math.max(1, extent * pairShare);
+  const share = firstShare + delta / pairExtent;
+  return Math.max(MIN_RESIZE_SHARE, Math.min(1 - MIN_RESIZE_SHARE, share));
+}
+
 export interface ILayoutCell {
   kind: 'cell';
   cellId: string;
@@ -455,7 +467,14 @@ export function migrateLegacyTree(
   root: IGroupNode,
   cellIds: readonly string[],
   activeTabOf: (path: string[]) => number | undefined = () => undefined
-): IMosaicLayoutDocument {
+): IMosaicLayoutDocument | null {
+  const hasScrollGroup = (node: MosaicNode): boolean =>
+    node.kind === 'group' &&
+    (node.mode === 'scroll' || node.children.some(hasScrollGroup));
+  if (hasScrollGroup(root)) {
+    return null;
+  }
+
   const convert = (node: MosaicNode): LayoutNode | null => {
     if (node.kind === 'cell') {
       const cellId = cellIds[node.index];
@@ -506,14 +525,15 @@ export function migrateLegacyTree(
  * Migrate a notebook that has only per-cell `mosaic` paths and no layout document.
  *
  * The tree is built exactly as the legacy renderer builds it, so the first edit
- * after migration keeps the arrangement the user already sees.
+ * after migration keeps the arrangement the user already sees. Legacy scroll
+ * groups have no v1 equivalent, so those notebooks stay on the legacy renderer.
  */
 export function migrateLegacyLayout(
   cellIds: readonly string[],
   paths: readonly (readonly string[] | undefined)[],
   weights: readonly number[] = [],
   groupState: (path: string[]) => IGroupState = () => ({})
-): IMosaicLayoutDocument {
+): IMosaicLayoutDocument | null {
   const tree = buildTree(
     paths.map(path => (path ? [...path] : undefined)),
     index => weights[index] || 1,

@@ -17,6 +17,7 @@
 
 import { fastForwardIcon } from '@jupyterlab/ui-components';
 
+import { resizeShareAtPointer } from './LayoutModel';
 import {
   IGroupNode,
   IGutter,
@@ -66,6 +67,15 @@ export interface IGridHost {
     splitId: string,
     adjacentRefs: [number, number],
     fraction: number
+  ): void;
+  splitResizeMetrics(
+    splitId: string,
+    adjacentRefs: [number, number]
+  ): { firstShare: number; pairShare: number } | null;
+  previewSplitResize(
+    splitId: string,
+    adjacentRefs: [number, number],
+    fraction: number | null
   ): void;
 }
 
@@ -1184,30 +1194,47 @@ export class MosaicGrid {
         if (!target) {
           return;
         }
-        down.preventDefault();
-        down.stopPropagation();
         const vertical = gutter.axis === 'col';
         const start = vertical ? down.clientY : down.clientX;
         const box = this._boxes.get(groupKey(gutter.path));
-        const extent = box ? (vertical ? box.h : box.w) : 1;
+        const metrics = this.host.splitResizeMetrics(
+          target.splitId,
+          target.refs
+        );
+        if (!box || !metrics) {
+          return;
+        }
+        down.preventDefault();
+        down.stopPropagation();
+        const extent = vertical ? box.h : box.w;
+        let fraction = metrics.firstShare;
+        let moved = false;
         const move = (moveEvent: PointerEvent) => {
           const delta =
             (vertical ? moveEvent.clientY : moveEvent.clientX) - start;
-          const share = 0.5 + delta / Math.max(1, extent);
-          this.host.resizeSplit(
-            target.splitId,
-            target.refs,
-            Math.max(POINTER_MIN_SHARE, Math.min(POINTER_MAX_SHARE, share))
+          fraction = resizeShareAtPointer(
+            metrics.firstShare,
+            metrics.pairShare,
+            delta,
+            extent
           );
+          moved = true;
+          this.host.previewSplitResize(target.splitId, target.refs, fraction);
         };
-        const up = () => {
+        const finish = (commit: boolean) => {
           window.removeEventListener('pointermove', move);
           window.removeEventListener('pointerup', up);
-          window.removeEventListener('pointercancel', up);
+          window.removeEventListener('pointercancel', cancel);
+          this.host.previewSplitResize(target.splitId, target.refs, null);
+          if (commit && moved) {
+            this.host.resizeSplit(target.splitId, target.refs, fraction);
+          }
         };
+        const up = () => finish(true);
+        const cancel = () => finish(false);
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', up);
-        window.addEventListener('pointercancel', up);
+        window.addEventListener('pointercancel', cancel);
       };
     }
 
@@ -1598,10 +1625,6 @@ function gutterKey(gutter: IGutter): string {
 /** Keyboard resize sets the seam to a fixed share per arrow press, for now. */
 const KEYBOARD_SHRINK_SHARE = 0.45;
 const KEYBOARD_GROW_SHARE = 0.55;
-/** A pointer drag is clamped so neither side of the seam can collapse. */
-const POINTER_MIN_SHARE = 0.05;
-const POINTER_MAX_SHARE = 0.95;
-
 /** The split a gutter resizes, or null when the gutter is not a versioned seam. */
 function gutterResizeTarget(
   gutter: IGutter

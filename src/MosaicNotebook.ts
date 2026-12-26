@@ -34,6 +34,7 @@ import {
   linearSolution,
   nearestInDirection,
   newGroupId,
+  projectRootToCell,
   solve,
   subdividePath
 } from './MosaicTree';
@@ -188,6 +189,11 @@ export class MosaicNotebook implements IGridHost {
    */
   private _sharedSnapshot: string | null = null;
   private _layoutUnsupported: string | null = null;
+  private _resizePreview: {
+    splitId: string;
+    adjacentRefs: [number, number];
+    fraction: number;
+  } | null = null;
   private _viewState: ILayoutViewState = {
     selectedTabByGroup: new Map()
   };
@@ -302,12 +308,50 @@ export class MosaicNotebook implements IGridHost {
     adjacentRefs: [number, number],
     fraction: number
   ): void {
+    this._resizePreview = null;
     this.applyLayoutIntent({
       kind: 'resize',
       splitId,
       adjacentRefs,
       fraction
     });
+  }
+
+  splitResizeMetrics(
+    splitId: string,
+    adjacentRefs: [number, number]
+  ): { firstShare: number; pairShare: number } | null {
+    const root = this._layoutDocument?.root;
+    if (!root) {
+      return null;
+    }
+    const split = findLayoutGroup(root, splitId);
+    const [a, b] = adjacentRefs;
+    if (
+      !split ||
+      split.kind !== 'split' ||
+      a < 0 ||
+      b !== a + 1 ||
+      b >= split.children.length
+    ) {
+      return null;
+    }
+    const total = split.children.reduce((sum, child) => sum + child.weight, 0);
+    const pair = split.children[a].weight + split.children[b].weight;
+    return {
+      firstShare: split.children[a].weight / pair,
+      pairShare: pair / total
+    };
+  }
+
+  previewSplitResize(
+    splitId: string,
+    adjacentRefs: [number, number],
+    fraction: number | null
+  ): void {
+    this._resizePreview =
+      fraction === null ? null : { splitId, adjacentRefs, fraction };
+    this.requestUpdate();
   }
 
   // -- IGridHost ------------------------------------------------------------
@@ -716,13 +760,13 @@ export class MosaicNotebook implements IGridHost {
     let root: IGroupNode;
     if (rawLayout !== undefined) {
       let renderLayout = this._layoutDocument;
-      if (this._viewState.projection?.kind === 'maximize') {
-        const cellId = this._viewState.projection.cellId;
-        if (indexById.has(cellId)) {
-          renderLayout = {
-            version: 1,
-            root: { kind: 'cell', cellId }
-          };
+      if (this._resizePreview && renderLayout) {
+        const preview = applyLayoutIntent(renderLayout, {
+          kind: 'resize',
+          ...this._resizePreview
+        });
+        if (preview.kind === 'changed' || preview.kind === 'unchanged') {
+          renderLayout = preview.layout;
         }
       }
       root = layoutToLegacyRoot(renderLayout?.root ?? null, indexById);
@@ -733,6 +777,12 @@ export class MosaicNotebook implements IGridHost {
         state
       );
       collapse(root);
+    }
+    if (this._viewState.projection?.kind === 'maximize') {
+      const index = indexById.get(this._viewState.projection.cellId);
+      if (index !== undefined) {
+        root = projectRootToCell(root, index);
+      }
     }
     if (rawLayout !== undefined && this._layoutDocument?.root) {
       const seedTabs = (node: LayoutNode, parentPath: string[]): void => {

@@ -54,6 +54,14 @@ export interface IGroupNode {
 
 export type MosaicNode = ICellNode | IGroupNode;
 
+/** Return a view-only root that shows just one cell without changing metadata. */
+export function projectRootToCell(root: IGroupNode, index: number): IGroupNode {
+  return {
+    ...root,
+    children: [{ kind: 'cell', index, weight: 1 }]
+  };
+}
+
 /** Default extent (px) of a scrollable group along its scroll axis. */
 export const DEFAULT_SCROLL_SIZE = 320;
 
